@@ -1,5 +1,6 @@
 'use client'
 
+import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -52,7 +53,7 @@ export function InternalWorkspace({ children, allowed }: { children: ReactNode; 
     <div className="admin-theme min-h-svh lg:flex">
       <aside className="fixed inset-y-0 left-0 z-30 hidden h-svh w-64 shrink-0 flex-col overflow-hidden border-r border-border bg-card p-5 lg:flex">
         <Link href={user.role === 'capster' ? '/capster' : user.role === 'owner' ? '/owner' : '/admin'} className="mb-7 flex items-center gap-3">
-          <span className="flex size-10 items-center justify-center rounded-full bg-primary text-xs font-extrabold text-white">PS</span>
+          <Image src="/images/brand/logo-mark.png" alt="" width={40} height={40} className="size-10 shrink-0 rounded-full" />
           <span><strong className="block tracking-[.18em]">PITSTOP</strong><small className="text-muted-foreground">INTERNAL SYSTEM</small></span>
         </Link>
         <nav aria-label="Menu internal" className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-1">
@@ -65,7 +66,7 @@ export function InternalWorkspace({ children, allowed }: { children: ReactNode; 
       </aside>
       <div className="min-w-0 flex-1 lg:ml-64">
         <header className="sticky top-0 z-10 border-b border-border bg-card/95 px-4 py-3 backdrop-blur sm:px-7 lg:hidden">
-          <div className="mb-3 flex items-center justify-between"><strong className="text-sm">PITSTOP · {roleNames[user.role]}</strong><button onClick={logout} className="text-xs text-primary">Keluar</button></div>
+          <div className="mb-3 flex items-center justify-between"><strong className="flex items-center gap-2 text-sm"><Image src="/images/brand/logo-mark.png" alt="" width={28} height={28} className="size-7 shrink-0 rounded-full" />PITSTOP · {roleNames[user.role]}</strong><button onClick={logout} className="text-xs text-primary">Keluar</button></div>
           <nav className="flex gap-2 overflow-x-auto">{nav.map(([label, href]) => <Link key={href} href={href} className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs ${pathname === href ? 'bg-soft font-semibold text-primary' : 'text-muted-foreground'}`}>{label}</Link>)}</nav>
         </header>
         <header className="hidden items-center justify-between border-b border-border bg-card px-7 py-4 lg:flex"><p className="text-sm font-semibold">PitStop · {roleNames[user.role]}</p><p className="text-sm text-muted-foreground">{user.name}</p></header>
