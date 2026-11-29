@@ -625,7 +625,7 @@ app.get('/api/internal/capster/schedule', requireDb, capsterOnly, asyncRoute(asy
       string_agg(tl.nama_layanan_snapshot, ', ' ORDER BY tl.nama_layanan_snapshot) AS layanan,t.status_layanan
       FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
       WHERE t.id_capster=$1 AND t.jenis_transaksi='walk-in' AND t.status_layanan <> 'selesai'
-      GROUP BY t.id_transaksi,c.nama_customer ORDER BY t.created_at DESC`,[req.user.capsterId]);
+      GROUP BY t.id_transaksi,c.nama_customer,c.no_whatsapp ORDER BY t.created_at DESC`,[req.user.capsterId]);
   res.json({ schedule: [...rows,...walkins.rows].sort((a,b)=>String(a.tanggal_booking).localeCompare(String(b.tanggal_booking)) || String(a.jam_mulai).localeCompare(String(b.jam_mulai))) });
 }));
 app.get('/api/internal/capster/history', requireDb, capsterOnly, asyncRoute(async (req, res) => {
