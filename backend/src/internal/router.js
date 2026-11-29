@@ -218,7 +218,8 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
          UNION ALL SELECT created_at::date FROM transaksi WHERE id_capster=$1 AND status_layanan='selesai'
        ) SELECT (SELECT count(*) FROM booking WHERE id_capster=$1 AND tanggal_booking=${dateToday})::int AS today_count,
                 (SELECT count(*) FROM served WHERE service_date=${dateToday})::int AS completed_count,
-                100000 + (SELECT count(*) FROM served WHERE service_date=${dateToday}) * 10000 AS earnings`, [req.user.capsterId]);
+                CASE WHEN (SELECT count(*) FROM served WHERE service_date=${dateToday})=0 THEN 0
+                     ELSE 100000 + (SELECT count(*) FROM served WHERE service_date=${dateToday}) * 10000 END AS earnings`, [req.user.capsterId]);
     const schedule = await pool.query(
       `SELECT b.id_booking, b.kode_booking, b.tanggal_booking, b.jam_mulai, b.jam_selesai, b.status_booking,
               c.nama_customer, string_agg(l.nama_layanan, ', ' ORDER BY l.nama_layanan) AS layanan
@@ -268,7 +269,7 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
     const performance = await pool.query(`WITH served AS (
         SELECT rl.id_capster,b.tanggal_booking AS service_date FROM riwayat_layanan rl JOIN booking b ON b.id_booking=rl.id_booking WHERE rl.status_layanan='layanan selesai'
         UNION ALL SELECT id_capster,created_at::date FROM transaksi WHERE status_layanan='selesai'
-      ) SELECT c.id_capster,c.nama_capster,count(s.id_capster)::int AS customers,100000 + count(s.id_capster) * 10000 AS earnings
+      ) SELECT c.id_capster,c.nama_capster,count(s.id_capster)::int AS customers,CASE WHEN count(s.id_capster)=0 THEN 0 ELSE 100000 + count(s.id_capster) * 10000 END AS earnings
           FROM capster c LEFT JOIN served s ON s.id_capster=c.id_capster AND s.service_date=${dateToday}
          GROUP BY c.id_capster,c.nama_capster ORDER BY customers DESC,c.nama_capster`);
     data.capsterPerformance = performance.rows;
