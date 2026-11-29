@@ -138,6 +138,11 @@ function isoDate(value) {
   return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day?date:null;
 }
 const dateString = (date) => date.toISOString().slice(0,10);
+// Kolom DATE dari driver pg berupa objek Date (tengah malam waktu proses), bukan string. String(date).slice(0,10) menghasilkan "Sun Nov 29",
+// sehingga perbandingan dengan "2026-11-29" tidak pernah cocok. Ambil tanggal kalender dengan getter lokal, sama seperti cara pg membuatnya.
+const dbDay = (value) => value instanceof Date
+  ? `${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')}`
+  : String(value).slice(0,10);
 function reportBounds(granularity, anchor, from, to) {
   const today=isoDate(jakartaTodayString());
   const selected=isoDate(anchor)||today;
@@ -666,7 +671,7 @@ app.patch('/api/internal/capster/bookings/:id/status', requireDb, capsterOnly, a
     if (action === 'no-show') {
       if (!activeStatuses.includes(rows[0].status_booking)) throw Object.assign(new Error('Hanya booking terkonfirmasi yang dapat ditandai tidak hadir.'), { status: 409 });
       if (['layanan dimulai','layanan selesai'].includes(rows[0].latest_service_status)) throw Object.assign(new Error('Booking dengan layanan yang sudah dimulai tidak dapat ditandai tidak hadir.'),{status:409});
-      if (String(rows[0].tanggal_booking).slice(0,10)!==new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())) throw Object.assign(new Error('Booking hanya dapat ditandai tidak hadir pada tanggal jadwalnya.'), { status: 409 });
+      if (dbDay(rows[0].tanggal_booking)!==new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())) throw Object.assign(new Error('Booking hanya dapat ditandai tidak hadir pada tanggal jadwalnya.'), { status: 409 });
       await client.query("UPDATE booking SET status_booking='customer terlambat' WHERE id_booking=$1", [id]);
       await client.query("INSERT INTO riwayat_layanan(id_booking,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,'customer terlambat',now(),'Pelanggan terlambat; booking menunggu reschedule admin.')",[id,req.user.capsterId]);
       await audit(req.user.id,'customer terlambat - booking menunggu reschedule','booking',id,client);
@@ -707,7 +712,7 @@ app.post('/api/internal/bookings/:id/queue-return', requireDb, adminOwner, async
     const booking=rows[0];
     if (!booking) { await client.query('ROLLBACK'); return fail(res,404,'Booking tidak ditemukan.'); }
     const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-    if (booking.status_booking!=='tidak_hadir' || String(booking.tanggal_booking).slice(0,10)!==today) throw Object.assign(new Error('Hanya booking tidak hadir hari ini yang dapat dimasukkan kembali ke antrean.'),{status:409});
+    if (booking.status_booking!=='tidak_hadir' || dbDay(booking.tanggal_booking)!==today) throw Object.assign(new Error('Hanya booking tidak hadir hari ini yang dapat dimasukkan kembali ke antrean.'),{status:409});
     await client.query("INSERT INTO antrean_kosong(id_booking,id_capster,tanggal,jam_mulai,jam_selesai,status_antrean) VALUES($1,$2,$3,$4,$5,'menunggu')",[id,booking.id_capster,booking.tanggal_booking,booking.jam_mulai,booking.jam_selesai]);
     await client.query("UPDATE booking SET status_booking='menunggu antrean' WHERE id_booking=$1",[id]);
     await audit(req.user.id,'booking kembali masuk antrean','booking',id,client);
@@ -957,4 +962,4 @@ app.use('/api/internal', (err, req, res, next) => {
   return fail(res, err.status || 500, err.status ? err.message : 'Terjadi kesalahan pada server.');
 });
 
-module.exports = { internalRouter: app, internalPool: pool };
+module.exports = { internalRouter: app, internalPool: pool, dbDay };

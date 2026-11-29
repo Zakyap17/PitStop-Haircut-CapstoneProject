@@ -97,3 +97,19 @@ describe('API internal berdiri sendiri (SERVICE=internal)', () => {
     }
   })
 })
+
+describe('tanggal dari database', () => {
+  const { dbDay } = require('../src/internal/router')
+
+  test('objek Date dari kolom DATE menjadi YYYY-MM-DD (bukan "Sun Nov 29")', () => {
+    assert.equal(dbDay(new Date(2026, 10, 29)), '2026-11-29', 'tengah malam lokal, seperti yang dibuat driver pg')
+    assert.equal(dbDay(new Date(2026, 0, 5)), '2026-01-05', 'bulan dan hari satu digit diberi nol')
+    assert.equal(dbDay(new Date(2026, 11, 31, 23, 59)), '2026-12-31')
+  })
+
+  test('string yang sudah YYYY-MM-DD tetap, dan String(Date).slice tidak akan pernah cocok', () => {
+    assert.equal(dbDay('2026-11-29'), '2026-11-29')
+    assert.equal(dbDay('2026-11-29T00:00:00.000Z'), '2026-11-29')
+    assert.notEqual(String(new Date(2026, 10, 29)).slice(0, 10), '2026-11-29', 'pola lama yang salah')
+  })
+})
