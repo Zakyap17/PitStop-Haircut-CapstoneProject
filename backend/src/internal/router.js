@@ -438,7 +438,7 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
   const client=await pool.connect(); let notification=null;
   try {
     await client.query('BEGIN');
-    const {rows}=await client.query(`SELECT b.id_booking,b.id_customer,b.id_capster,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
+    const {rows}=await client.query(`SELECT b.id_booking,b.status_booking,b.id_customer,b.id_capster,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
       coalesce((SELECT string_agg(l.nama_layanan,', ' ORDER BY l.nama_layanan) FROM booking_layanan bl JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE bl.id_booking=b.id_booking),'') AS layanan
       FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster WHERE b.id_booking=$1 FOR UPDATE OF b`,[id]);
     const booking=rows[0]; if(!booking){await client.query('ROLLBACK');return fail(res,404,'Booking tidak ditemukan.');}
