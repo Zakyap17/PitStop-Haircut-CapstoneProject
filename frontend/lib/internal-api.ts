@@ -1,4 +1,6 @@
-export const INTERNAL_API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:6543'
+// Kosong = alamat web ini sendiri: Next meneruskan /api ke backend (lihat rewrites di next.config.mjs), jadi cookie login berlaku
+// satu asal dan tidak perlu CORS. Isi NEXT_PUBLIC_API_URL hanya kalau backend internal dijalankan di alamat lain.
+export const INTERNAL_API_URL = process.env.NEXT_PUBLIC_API_URL ?? ''
 
 export async function internalApi<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)

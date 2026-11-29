@@ -1,42 +1,53 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { findReservation, setCurrentReservation } from '@/lib/reservation-storage'
+import { api, ApiError } from '@/lib/api'
+import { setCurrentReservation } from '@/lib/reservation-storage'
 
 const inputClass =
-  'w-full rounded-xl border border-input bg-background/60 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:border-ring focus:outline-none'
+  'w-full rounded-xl border border-input bg-background px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:border-ring focus:outline-none'
 
-/** Form pencarian reservasi (kode + email). Jika ketemu, e-tiketnya dibuka. */
+/** Form pencarian booking (kode + nomor WhatsApp). Jika ketemu, e-tiketnya dibuka. */
 export function CheckReservationForm() {
   const router = useRouter()
   const [code, setCode] = useState('')
-  const [email, setEmail] = useState('')
-  const [notFound, setNotFound] = useState(false)
 
-  const handleSubmit = (event: React.FormEvent) => {
+  // Tautan dari pesan WhatsApp membawa ?kode=PS-1234 supaya pelanggan cukup mengisi nomor WhatsApp-nya.
+  useEffect(() => {
+    const fromLink = new URLSearchParams(window.location.search).get('kode')
+    if (fromLink) setCode(fromLink.toUpperCase().slice(0, 12))
+  }, [])
+  const [phone, setPhone] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+
+  const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    const reservation = findReservation(code, email)
-    if (!reservation) {
-      setNotFound(true)
-      return
+    setChecking(true)
+    setMessage(null)
+    try {
+      const reservation = await api.lookupReservation(code, phone.trim())
+      setCurrentReservation(reservation)
+      router.push('/e-ticket')
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : 'Booking gagal dicari. Coba lagi.')
+      setChecking(false)
     }
-    setCurrentReservation(reservation)
-    router.push('/e-ticket')
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex w-full max-w-md flex-col gap-5 rounded-3xl border border-foreground/10 bg-card/80 p-6 backdrop-blur sm:p-8">
+    <form onSubmit={handleSubmit} className="flex w-full max-w-md flex-col gap-5 surface-paper rounded-2xl p-6 shadow-[0_24px_50px_-28px_rgba(0,0,0,0.7)] sm:p-8">
       <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-        Kode reservasi
+        Kode booking
         <input
           required
           value={code}
           onChange={(event) => {
             setCode(event.target.value.toUpperCase())
-            setNotFound(false)
+            setMessage(null)
           }}
           autoComplete="off"
           placeholder="PS-4821"
@@ -47,30 +58,31 @@ export function CheckReservationForm() {
       </label>
 
       <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-        Email saat reservasi
+        Nomor WhatsApp saat booking
         <input
           required
-          type="email"
-          value={email}
+          type="tel"
+          inputMode="tel"
+          value={phone}
           onChange={(event) => {
-            setEmail(event.target.value)
-            setNotFound(false)
+            setPhone(event.target.value)
+            setMessage(null)
           }}
-          autoComplete="email"
-          placeholder="nama@email.com"
+          autoComplete="tel"
+          placeholder="081234567890"
           className={inputClass}
         />
       </label>
 
-      {notFound && (
+      {message && (
         <p role="alert" className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm leading-relaxed">
-          Reservasi tidak ditemukan. Periksa lagi kode dan emailnya. Pencarian saat ini hanya mencakup reservasi yang dibuat di perangkat ini.
+          {message}
         </p>
       )}
 
-      <Button type="submit" size="pill" className="w-full">
+      <Button type="submit" size="pill" className="w-full" disabled={checking}>
         <Search className="size-4" aria-hidden="true" />
-        Cek Reservasi
+        {checking ? 'Mencari…' : 'Cek Booking'}
       </Button>
     </form>
   )

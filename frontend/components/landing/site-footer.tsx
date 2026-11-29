@@ -1,6 +1,8 @@
 import Link from 'next/link'
 import { Eyebrow } from '@/components/shared/eyebrow'
 import { fullAddress, location } from '@/data/location'
+import { getCatalog } from '@/lib/catalog'
+import { dotTime } from '@/lib/format'
 import { Lines, Reveal } from '@/components/shared/reveal'
 
 const pages = [
@@ -8,6 +10,7 @@ const pages = [
   { href: '/kapster', label: 'Profil Kapster' },
   { href: '/galeri', label: 'Galeri' },
   { href: '/lokasi', label: 'Lokasi & Jam Buka' },
+  { href: '/riwayat', label: 'Riwayat Cukur' },
 ]
 
 const socials = [
@@ -16,12 +19,27 @@ const socials = [
   { label: 'Google Maps', href: location.mapsUrl },
 ]
 
-export function SiteFooter() {
+export async function SiteFooter() {
+  const { booking } = await getCatalog()
   return (
     <footer id="kontak" className="px-4 pt-24 md:px-10 md:pt-36">
-      <Eyebrow>Masuk Pit</Eyebrow>
+      <Eyebrow>Giliranmu</Eyebrow>
       <Reveal as="h2" className="mt-6 max-w-[18ch] font-display text-6xl uppercase leading-[0.95] tracking-tight sm:text-8xl">
-        <Lines lines={['Rambut sudah', 'waktunya', 'ganti ban?']} />
+        <Lines
+          lines={[
+            'Waktunya',
+            'rambutmu',
+            {
+              text: 'masuk Pit Stop.',
+              // "Pit Stop" memakai font tulisan tangan yang sama dengan logo di navbar.
+              node: (
+                <>
+                  masuk <span className="font-script text-[1.12em] tracking-normal normal-case">Pit Stop.</span>
+                </>
+              ),
+            },
+          ]}
+        />
       </Reveal>
       <Reveal className="fade-up mt-8 max-w-[44ch] text-lg leading-relaxed text-muted-foreground md:text-xl">
         <p>Kunci slotmu sekarang. Walk-in tetap dilayani sesuai slot yang tersedia.</p>
@@ -37,7 +55,7 @@ export function SiteFooter() {
       </a>
 
       <p className="mt-6 text-sm text-muted-foreground">
-        Sudah punya reservasi?{' '}
+        Sudah punya booking?{' '}
         <Link href="/cek-reservasi" className="text-accent underline underline-offset-4 hover:text-foreground">
           Cek di sini
         </Link>
@@ -52,8 +70,14 @@ export function SiteFooter() {
         </div>
         <div className="text-sm lg:col-span-3">
           <p className="text-[13px] uppercase tracking-[0.18em] text-muted-foreground">Jam Operasional</p>
-          <p className="mt-3">Setiap hari · 10.00 – 21.00 WIB</p>
-          <p className="text-muted-foreground">Istirahat · 18.00 – 19.00 WIB</p>
+          <p className="mt-3">
+            Setiap hari · {dotTime(booking.opensAt)} – {dotTime(booking.closesAt)} WIB
+          </p>
+          {booking.breakFrom && booking.breakTo && (
+            <p className="text-muted-foreground">
+              Istirahat · {dotTime(booking.breakFrom)} – {dotTime(booking.breakTo)} WIB
+            </p>
+          )}
           <p className="mt-4 text-[13px] uppercase tracking-[0.18em] text-muted-foreground">Alamat</p>
           <address className="mt-2 not-italic text-muted-foreground">{fullAddress}</address>
         </div>

@@ -5,7 +5,33 @@ Aplikasi booking potong rambut. Monorepo berisi:
 - `frontend/` - Next.js (TypeScript, Tailwind CSS)
 - `backend/` - Express (Node.js)
 
-## Menjalankan Project
+## Cara cepat: jalankan semuanya dengan Docker
+
+Butuh Docker (Docker Desktop di Windows/Mac) dan satu hal dari pemegang proyek: `DATABASE_URL` (alamat database Supabase).
+
+```bash
+git clone -b deploy https://github.com/Zakyap17/PitStop-Haircut-CapstoneProject.git
+cd PitStop-Haircut-CapstoneProject
+
+./scripts/setup.sh                 # Windows PowerShell: powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+# isi DATABASE_URL di backend/.env, jalankan ulang skrip di atas, lalu:
+docker compose up -d --build
+docker compose ps                  # tunggu api, internal, web = healthy
+```
+Buka http://localhost:3000 (web customer) dan http://localhost:3000/internal/login (Admin, Capster, Owner).
+Dua API (customer dan internal) berjalan sebagai container terpisah. Panduan lengkap, update, migrasi, dan cadangan: [docs/deploy.md](docs/deploy.md).
+
+## Menjalankan Project (tanpa Docker, untuk pengembangan)
+
+### Backend (jalankan lebih dulu)
+```bash
+cd backend
+npm install
+cp .env.example .env     # DATABASE_URL kosong = memakai database tertanam (PGlite), cukup untuk dev
+npm run dev
+```
+Berjalan di http://localhost:4000. Migrasi database dijalankan otomatis saat server start.
+Detail API, database, dan tes ada di [backend/README.md](backend/README.md).
 
 ### Frontend
 ```bash
@@ -13,16 +39,12 @@ cd frontend
 npm install
 npm run dev
 ```
-Berjalan di http://localhost:3000
+Berjalan di http://localhost:3000. Tidak perlu berkas `.env`: web otomatis memakai backend di `http://localhost:4000`.
+Kalau backend ada di alamat lain, buat `frontend/.env.local` berisi `BACKEND_URL=http://alamat-backend:4000`.
+Halaman customer mengambil semua datanya (layanan, kapster, gaya rambut,
+jadwal, reservasi) dari backend, jadi backend harus menyala.
 
-### Backend
-```bash
-cd backend
-npm install
-cp .env.example .env
-npm run dev
-```
-Berjalan di http://localhost:4000
+Memasang di server (VM): lihat [docs/deploy-vm.md](docs/deploy-vm.md).
 
 ### Sistem Internal (Owner, Admin/Cashier, Capster)
 

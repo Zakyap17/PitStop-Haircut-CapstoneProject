@@ -2,9 +2,9 @@ import type { Metadata } from 'next'
 import Image from 'next/image'
 import Link from 'next/link'
 import { PageShell } from '@/components/pages/page-shell'
+import { BarberPortrait, BarberStatus } from '@/components/shared/barber-portrait'
 import { buttonVariants } from '@/components/ui/button'
-import { barbers } from '@/data/barbers'
-import { haircuts } from '@/data/haircuts'
+import { getCatalog } from '@/lib/catalog'
 import { cn } from '@/lib/utils'
 
 export const metadata: Metadata = {
@@ -23,7 +23,8 @@ const weekDays = [
   { day: 0, short: 'Min' },
 ]
 
-export default function BarbersPage() {
+export default async function BarbersPage() {
+  const { barbers, haircuts } = await getCatalog()
   return (
     <PageShell
       eyebrow="Kru Pit Stop"
@@ -36,17 +37,16 @@ export default function BarbersPage() {
     >
       <ul className="flex flex-col gap-6">
         {barbers.map((barber) => {
-          const works = haircuts.filter((haircut) => haircut.barber === barber.name)
+          const works = haircuts.filter((haircut) => haircut.barberId === barber.id)
           return (
             <li key={barber.name} className="grid gap-8 rounded-3xl border border-foreground/10 bg-card/70 p-6 backdrop-blur md:p-8 lg:grid-cols-[320px_1fr]">
               <div className="flex flex-col gap-5">
                 <div className="flex items-center gap-4">
-                  <span className="flex size-16 shrink-0 items-center justify-center rounded-full bg-primary font-display text-3xl text-primary-foreground">
-                    {barber.name[0]}
-                  </span>
+                  <BarberPortrait name={barber.name} photo={barber.photo} dimmed={barber.available === false} />
                   <div>
                     <h2 className="font-display text-4xl uppercase leading-none">{barber.name}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">{barber.role}</p>
+                    <BarberStatus available={barber.available !== false} className="mt-2" />
                   </div>
                 </div>
 
@@ -55,10 +55,12 @@ export default function BarbersPage() {
                     <dt className="text-xs text-muted-foreground">Spesialis</dt>
                     <dd className="font-medium">{barber.specialty}</dd>
                   </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">Pengalaman</dt>
-                    <dd className="font-medium">{barber.experienceYears} tahun</dd>
-                  </div>
+                  {barber.experienceYears !== null && (
+                    <div>
+                      <dt className="text-xs text-muted-foreground">Pengalaman</dt>
+                      <dd className="font-medium">{barber.experienceYears} tahun</dd>
+                    </div>
+                  )}
                 </dl>
 
                 <div>
@@ -82,9 +84,15 @@ export default function BarbersPage() {
                   </ul>
                 </div>
 
-                <Link href="/#reservasi" className={cn(buttonVariants({ size: 'pill' }), 'mt-auto w-full')}>
-                  Reservasi dengan {barber.name}
-                </Link>
+                {barber.available !== false ? (
+                  <Link href={`/?kapster=${encodeURIComponent(barber.id)}#reservasi`} className={cn(buttonVariants({ size: 'pill' }), 'mt-auto w-full')}>
+                    Reservasi dengan {barber.name}
+                  </Link>
+                ) : (
+                  <span aria-disabled="true" className={cn(buttonVariants({ size: 'pill', variant: 'outline-strong' }), 'mt-auto w-full cursor-not-allowed opacity-60')}>
+                    Sedang tidak tersedia
+                  </span>
+                )}
               </div>
 
               <div>

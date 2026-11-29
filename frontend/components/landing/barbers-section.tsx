@@ -1,9 +1,11 @@
 import Link from 'next/link'
-import { barbers } from '@/data/barbers'
+import { BarberPortrait } from '@/components/shared/barber-portrait'
+import { getCatalog } from '@/lib/catalog'
 
 const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu']
 
-export function BarbersSection() {
+export async function BarbersSection() {
+  const { barbers } = await getCatalog()
   return (
     <section id="kapster" className="theme-alt checker-backdrop border-t border-foreground/10 bg-card/40 py-24 md:py-32">
       <div className="mx-auto max-w-7xl px-4 md:px-8">
@@ -23,13 +25,11 @@ export function BarbersSection() {
         <ul className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {barbers.map((barber, index) => (
             <li
-              key={barber.name}
+              key={barber.id}
               className="group relative flex flex-col overflow-hidden rounded-3xl border border-foreground/10 bg-background p-6 transition-colors hover:border-primary"
             >
               <div className="checker absolute -right-10 -top-10 size-32 rotate-12 opacity-30" aria-hidden="true" />
-              <span className="relative flex size-16 items-center justify-center rounded-full bg-primary font-serif text-3xl text-primary-foreground">
-                {barber.name[0]}
-              </span>
+              <BarberPortrait name={barber.name} photo={barber.photo} className="relative" />
               <span className="mt-6 font-mono text-xs text-muted-foreground">No. {String(index + 1).padStart(2, '0')}</span>
               <h3 className="font-serif text-3xl">{barber.name}</h3>
               <p className="text-sm text-muted-foreground">{barber.role}</p>
@@ -38,14 +38,14 @@ export function BarbersSection() {
                   <dt className="text-xs text-muted-foreground">Spesialis</dt>
                   <dd className="font-medium">{barber.specialty}</dd>
                 </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">Pengalaman</dt>
-                  <dd className="font-medium">{barber.experienceYears} tahun</dd>
-                </div>
+                {barber.experienceYears !== null && (
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Pengalaman</dt>
+                    <dd className="font-medium">{barber.experienceYears} tahun</dd>
+                  </div>
+                )}
               </dl>
-              <p className="mt-4 text-xs text-muted-foreground">
-                Libur tiap {barber.offDays.map((d) => dayNames[d]).join(', ')}
-              </p>
+              {barber.offDays.length > 0 && <p className="mt-4 text-xs text-muted-foreground">Libur tiap {barber.offDays.map((d) => dayNames[d]).join(', ')}</p>}
             </li>
           ))}
         </ul>
