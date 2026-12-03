@@ -8,6 +8,7 @@ const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
+const { normalizePhone } = require('../lib/phone');
 
 const app = express.Router();
 const COOKIE_NAME = 'pitstop_internal_session';
@@ -131,6 +132,17 @@ const cookieOptions = () => ({ httpOnly: true, secure: process.env.COOKIE_SECURE
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const money = (value) => Number(value || 0);
 const dateToday = "(now() AT TIME ZONE 'Asia/Jakarta')::date";
+// Nama layanan walk-in dibaca dari kolom transaksi.rincian_layanan (jsonb); alias tabel transaksi harus 't'.
+const WALKIN_SERVICES = "(SELECT string_agg(e->>'nama', ', ' ORDER BY e->>'nama') FROM jsonb_array_elements(t.rincian_layanan) e)";
+// Kode walk-in pendek seperti kode online (PS-4821): WI-4821. Dicek ke database; batas UNIQUE di kolom tetap jadi pengaman terakhir.
+async function newWalkinCode(client){
+  for(let attempt=0;attempt<20;attempt+=1){
+    const code=`WI-${Math.floor(1000+Math.random()*9000)}`;
+    const used=await client.query('SELECT 1 FROM transaksi WHERE kode_transaksi=$1',[code]);
+    if(!used.rowCount) return code;
+  }
+  return `WI-${Date.now().toString().slice(-6)}`;
+}
 const jakartaTodayString = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function isoDate(value) {
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -215,8 +227,8 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
       `WITH served AS (
          SELECT b.tanggal_booking AS service_date FROM riwayat_layanan rl JOIN booking b ON b.id_booking=rl.id_booking
           WHERE rl.id_capster=$1 AND rl.status_layanan='layanan selesai'
-         UNION ALL SELECT created_at::date FROM transaksi WHERE id_capster=$1 AND status_layanan='selesai'
-       ) SELECT (SELECT count(*) FROM booking WHERE id_capster=$1 AND tanggal_booking=${dateToday})::int AS today_count,
+         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Jakarta')::date FROM transaksi WHERE id_capster=$1 AND status_layanan='selesai'
+       ) SELECT ((SELECT count(*) FROM booking WHERE id_capster=$1 AND tanggal_booking=${dateToday} AND status_booking <> 'dibatalkan') + (SELECT count(*) FROM transaksi WHERE id_capster=$1 AND jenis_transaksi='walk-in' AND (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday}))::int AS today_count,
                 (SELECT count(*) FROM served WHERE service_date=${dateToday})::int AS completed_count,
                 CASE WHEN (SELECT count(*) FROM served WHERE service_date=${dateToday})=0 THEN 0
                      ELSE 100000 + (SELECT count(*) FROM served WHERE service_date=${dateToday}) * 10000 END AS earnings`, [req.user.capsterId]);
@@ -229,20 +241,20 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
           AND NOT EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai')
         GROUP BY b.id_booking,c.nama_customer ORDER BY b.tanggal_booking,b.jam_mulai LIMIT 8`, [req.user.capsterId]);
     const walkins = await pool.query(
-      `SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,t.created_at::date AS tanggal_booking,
+      `SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,(t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS tanggal_booking,
               to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
               t.status_layanan AS status_booking,c.nama_customer,
-              string_agg(tl.nama_layanan_snapshot, ', ' ORDER BY tl.nama_layanan_snapshot) AS layanan
-         FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
-        WHERE t.id_capster=$1 AND t.jenis_transaksi='walk-in' AND t.created_at::date=${dateToday} AND t.status_layanan <> 'selesai'
+              ${WALKIN_SERVICES} AS layanan
+         FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer
+        WHERE t.id_capster=$1 AND t.jenis_transaksi='walk-in' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} AND t.status_layanan <> 'selesai'
         GROUP BY t.id_transaksi,c.nama_customer ORDER BY t.created_at LIMIT 8`, [req.user.capsterId]);
     const todaySchedule = [...schedule.rows,...walkins.rows].sort((a,b)=>String(a.jam_mulai).localeCompare(String(b.jam_mulai))).slice(0,8);
     return res.json({ role: 'capster', metrics: rows[0], schedule: todaySchedule });
   }
   const base = await pool.query(
     `SELECT (SELECT count(*) FROM booking WHERE tanggal_booking=${dateToday} AND status_booking <> 'dibatalkan')::int AS bookings_today,
-            (SELECT count(*) FROM transaksi WHERE created_at::date=${dateToday})::int AS transactions_today,
-            (SELECT coalesce(sum(total_dibayar),0) FROM transaksi WHERE created_at::date=${dateToday}) AS revenue_today,
+            (SELECT count(*) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday})::int AS transactions_today,
+            (SELECT coalesce(sum(total_dibayar),0) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday}) AS revenue_today,
             (SELECT count(*) FROM booking WHERE status_booking IN ('menunggu_konfirmasi','menunggu konfirmasi'))::int AS awaiting_confirmation,
             (SELECT count(*) FROM customer) ::int AS customer_count`);
   const schedule = await pool.query(
@@ -254,12 +266,11 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
         AND NOT EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai')
       GROUP BY b.id_booking,c.nama_customer,cp.nama_capster ORDER BY b.jam_mulai LIMIT 8`);
   const walkinSchedule=await pool.query(`SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,
-      t.created_at::date AS tanggal_booking,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
+      (t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS tanggal_booking,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
       t.status_layanan AS status_booking,c.nama_customer,cp.nama_capster,
-      string_agg(tl.nama_layanan_snapshot, ', ' ORDER BY tl.nama_layanan_snapshot) AS layanan
+      ${WALKIN_SERVICES} AS layanan
       FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-      LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
-      WHERE t.jenis_transaksi='walk-in' AND t.created_at::date=${dateToday} GROUP BY t.id_transaksi,c.nama_customer,cp.nama_capster`);
+      WHERE t.jenis_transaksi='walk-in' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} GROUP BY t.id_transaksi,c.nama_customer,cp.nama_capster`);
   const recent = await pool.query(`SELECT id_transaksi,kode_transaksi,jenis_transaksi,total_tagihan,total_dibayar,status_transaksi,created_at FROM transaksi ORDER BY created_at DESC LIMIT 6`);
   const data = { role: req.user.role, metrics: base.rows[0], schedule: [...schedule.rows,...walkinSchedule.rows].sort((a,b)=>String(a.jam_mulai).localeCompare(String(b.jam_mulai))).slice(0,8), recentTransactions: recent.rows };
   if (req.user.role === 'owner') {
@@ -268,11 +279,13 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
     data.metrics.netToday = money(data.metrics.revenue_today) - data.metrics.expenseToday;
     const performance = await pool.query(`WITH served AS (
         SELECT rl.id_capster,b.tanggal_booking AS service_date FROM riwayat_layanan rl JOIN booking b ON b.id_booking=rl.id_booking WHERE rl.status_layanan='layanan selesai'
-        UNION ALL SELECT id_capster,created_at::date FROM transaksi WHERE status_layanan='selesai'
+        UNION ALL SELECT id_capster,(created_at AT TIME ZONE 'Asia/Jakarta')::date FROM transaksi WHERE status_layanan='selesai'
       ) SELECT c.id_capster,c.nama_capster,count(s.id_capster)::int AS customers,CASE WHEN count(s.id_capster)=0 THEN 0 ELSE 100000 + count(s.id_capster) * 10000 END AS earnings
           FROM capster c LEFT JOIN served s ON s.id_capster=c.id_capster AND s.service_date=${dateToday}
          GROUP BY c.id_capster,c.nama_capster ORDER BY customers DESC,c.nama_capster`);
     data.capsterPerformance = performance.rows;
+    const loyal = await pool.query(`${CUSTOMER_STATS} ORDER BY kunjungan_selesai DESC, c.nama_customer LIMIT 50`);
+    data.topCustomers = loyal.rows.filter((row) => row.kunjungan_selesai > 0).slice(0, 5).map((row) => ({ id_customer: row.id_customer, nama_customer: row.nama_customer, kunjungan_selesai: row.kunjungan_selesai, kategori: customerCategory(row.kunjungan_selesai) }));
   }
   res.json(data);
 }));
@@ -439,7 +452,7 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
   const client=await pool.connect(); let notification=null;
   try {
     await client.query('BEGIN');
-    const {rows}=await client.query(`SELECT b.id_booking,b.status_booking,b.id_customer,b.id_capster,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
+    const {rows}=await client.query(`SELECT b.id_booking,b.status_booking,b.nominal_dp,b.id_customer,b.id_capster,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
       coalesce((SELECT string_agg(l.nama_layanan,', ' ORDER BY l.nama_layanan) FROM booking_layanan bl JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE bl.id_booking=b.id_booking),'') AS layanan
       FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster WHERE b.id_booking=$1 FOR UPDATE OF b`,[id]);
     const booking=rows[0]; if(!booking){await client.query('ROLLBACK');return fail(res,404,'Booking tidak ditemukan.');}
@@ -447,8 +460,12 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
     const paidBefore=await client.query("SELECT coalesce(sum(nominal),0) AS total FROM pembayaran WHERE id_booking=$1 AND lower(status_pembayaran) IN ('success','verified','terverifikasi','berhasil','dibayar','paid','lunas')",[id]);
     const before=money(paidBefore.rows[0].total),balance=Math.max(0,money(booking.total_harga)-before);
     if(amount>balance) throw Object.assign(new Error(`Nominal melebihi sisa tagihan ${balance}.`),{status:400});
-    await client.query("INSERT INTO pembayaran(id_booking,jenis_pembayaran,metode_pembayaran,nominal,status_pembayaran,waktu_bayar) VALUES($1,$2,$3,$4,'dibayar',now())",[id,before===0?'dp':'pelunasan',method,amount]);
+    // DP yang menunggu (dibuat saat customer booking) ditutup, bukan ditambah baris kedua, supaya DP tercatat sekali dan e-tiket customer ikut aktif.
+    const pendingDp=before===0?await client.query("SELECT id_pembayaran FROM pembayaran WHERE id_booking=$1 AND jenis_pembayaran='dp' AND lower(status_pembayaran) IN ('menunggu','pending') ORDER BY id_pembayaran DESC LIMIT 1 FOR UPDATE",[id]):{rowCount:0,rows:[]};
+    if(pendingDp.rowCount) await client.query("UPDATE pembayaran SET nominal=$2,metode_pembayaran=$3,status_pembayaran='dibayar',waktu_bayar=now() WHERE id_pembayaran=$1",[pendingDp.rows[0].id_pembayaran,amount,method]);
+    else await client.query("INSERT INTO pembayaran(id_booking,jenis_pembayaran,metode_pembayaran,nominal,status_pembayaran,waktu_bayar) VALUES($1,$2,$3,$4,'dibayar',now())",[id,before===0?'dp':'pelunasan',method,amount]);
     const paid=before+amount,isPaid=paid>=money(booking.total_harga);
+    if(booking.status_booking==='menunggu_pembayaran'&&paid>=money(booking.nominal_dp)) await client.query("UPDATE booking SET status_booking='dikonfirmasi',updated_at=now() WHERE id_booking=$1",[id]);
     const trx=await client.query(`INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_booking,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,created_at,waktu_lunas)
       VALUES($1,'booking',$2,$3,$4,$5,$6,$7,$8,'belum dimulai',$9,now(),CASE WHEN $7::numeric >= $6::numeric THEN now() ELSE NULL END)
       ON CONFLICT(id_booking) DO UPDATE SET total_dibayar=EXCLUDED.total_dibayar,status_transaksi=EXCLUDED.status_transaksi,metode_pembayaran=EXCLUDED.metode_pembayaran,waktu_lunas=coalesce(transaksi.waktu_lunas,EXCLUDED.waktu_lunas)
@@ -471,10 +488,10 @@ app.get('/api/internal/transactions', requireDb, adminOwner, asyncRoute(async (r
   const { rows } = await pool.query(
     `SELECT t.id_transaksi,t.kode_transaksi,t.jenis_transaksi,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.status_layanan,t.metode_pembayaran,t.uang_diterima,t.kembalian,t.waktu_lunas,t.created_at,
             c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap AS kasir,notice.status_kirim AS status_notifikasi,
-            string_agg(coalesce(l.nama_layanan,tl.nama_layanan_snapshot), ', ' ORDER BY coalesce(l.nama_layanan,tl.nama_layanan_snapshot)) AS layanan
+            ${WALKIN_SERVICES} AS layanan
        FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-       LEFT JOIN pengguna u ON u.id_pengguna=t.id_pengguna LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
-       LEFT JOIN layanan l ON l.id_layanan=tl.id_layanan LEFT JOIN LATERAL (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_transaksi=t.id_transaksi ORDER BY n.id_notifikasi DESC LIMIT 1) notice ON true
+       LEFT JOIN pengguna u ON u.id_pengguna=t.id_pengguna
+       LEFT JOIN LATERAL (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_transaksi=t.id_transaksi ORDER BY n.id_notifikasi DESC LIMIT 1) notice ON true
        WHERE t.jenis_transaksi='walk-in'
        GROUP BY t.id_transaksi,c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap,notice.status_kirim
       ORDER BY t.created_at DESC LIMIT 200`);
@@ -491,11 +508,12 @@ app.post('/api/internal/transactions/walk-in', requireDb, adminOwner, asyncRoute
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    let customer = await client.query('SELECT id_customer FROM customer WHERE no_whatsapp=$1 ORDER BY id_customer LIMIT 1', [whatsapp]);
+    const phoneKey = normalizePhone(whatsapp) || whatsapp;
+    let customer = await client.query('SELECT id_customer FROM customer WHERE no_whatsapp=ANY($1::text[]) ORDER BY id_customer LIMIT 1', [[phoneKey, whatsapp]]);
     if (customer.rowCount) {
       await client.query('UPDATE customer SET nama_customer=$1 WHERE id_customer=$2', [customerName, customer.rows[0].id_customer]);
     } else {
-      customer = await client.query('INSERT INTO customer(nama_customer,no_whatsapp,created_at) VALUES($1,$2,now()) RETURNING id_customer', [customerName, whatsapp]);
+      customer = await client.query('INSERT INTO customer(nama_customer,no_whatsapp,created_at) VALUES($1,$2,now()) RETURNING id_customer', [customerName, phoneKey]);
     }
     const services = await client.query('SELECT id_layanan,nama_layanan,harga,status_aktif FROM layanan WHERE id_layanan=ANY($1::bigint[])', [serviceIds]);
     if (services.rowCount !== serviceIds.length || services.rows.some((service) => !service.status_aktif)) throw Object.assign(new Error('Layanan tidak ditemukan atau tidak aktif.'), { status: 400 });
@@ -503,12 +521,9 @@ app.post('/api/internal/transactions/walk-in', requireDb, adminOwner, asyncRoute
     if (!capster.rowCount) throw Object.assign(new Error('Capster tidak tersedia untuk transaksi.'), { status: 400 });
     const total = services.rows.reduce((sum, service) => sum + money(service.harga), 0);
     const trx = await client.query(
-      `INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,uang_diterima,kembalian,created_at)
-       VALUES('TRX-' || to_char(now(),'YYMMDD') || '-' || upper(substr(md5(random()::text),1,6)),'walk-in',$1,$2,$3,$4,0,'belum','menunggu',$5,$6,greatest($6::numeric-$4::numeric,0::numeric),now()) RETURNING id_transaksi,kode_transaksi`,
-      [customer.rows[0].id_customer,capsterId,req.user.id,total,method,cashReceived]);
-    for (const service of services.rows) await client.query(
-      'INSERT INTO transaksi_layanan(id_transaksi,id_layanan,nama_layanan_snapshot,harga_satuan,subtotal) VALUES($1,$2,$3,$4,$4)',
-      [trx.rows[0].id_transaksi,service.id_layanan,service.nama_layanan,service.harga]);
+      `INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,uang_diterima,kembalian,created_at,rincian_layanan)
+       VALUES($7,'walk-in',$1,$2,$3,$4,0,'belum','menunggu',$5,$6,greatest($6::numeric-$4::numeric,0::numeric),now(),$8::jsonb) RETURNING id_transaksi,kode_transaksi`,
+      [customer.rows[0].id_customer,capsterId,req.user.id,total,method,cashReceived,await newWalkinCode(client),JSON.stringify(services.rows.map((service)=>({id:Number(service.id_layanan),nama:service.nama_layanan,harga:money(service.harga)})))]);
     await client.query('INSERT INTO riwayat_layanan(id_transaksi,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,\'menunggu layanan\',now(),$3)',
       [trx.rows[0].id_transaksi,capsterId,`Walk-in ${trx.rows[0].kode_transaksi}`]);
     await audit(req.user.id,'transaksi walk-in dibuat','transaksi',trx.rows[0].id_transaksi,client);
@@ -531,7 +546,7 @@ app.post('/api/internal/transactions/:id/pay', requireDb, adminOwner, asyncRoute
     const trx=rows[0]; if(!trx){await client.query('ROLLBACK');return fail(res,404,'Transaksi tidak ditemukan.');}
     if(money(trx.total_dibayar)>=money(trx.total_tagihan)) {await client.query('ROLLBACK');return res.json({ok:true,status_pembayaran:'lunas',whatsapp:null});}
     if(method==='Tunai'&&cashReceived<money(trx.total_tagihan)) throw Object.assign(new Error(`Uang diterima harus minimal Rp${new Intl.NumberFormat('id-ID').format(money(trx.total_tagihan))} untuk menandai lunas.`),{status:400});
-    const serviceResult=await client.query(`SELECT string_agg(nama_layanan_snapshot,', ' ORDER BY nama_layanan_snapshot) AS layanan FROM transaksi_layanan WHERE id_transaksi=$1`,[id]);
+    const serviceResult=await client.query(`SELECT ${WALKIN_SERVICES} AS layanan FROM transaksi t WHERE t.id_transaksi=$1`,[id]);
     trx.layanan=serviceResult.rows[0]?.layanan||'';
     const change=method==='Tunai'?cashReceived-money(trx.total_tagihan):0;
     await client.query("UPDATE transaksi SET total_dibayar=total_tagihan,status_transaksi='lunas',metode_pembayaran=$2,uang_diterima=$3,kembalian=$4,waktu_lunas=now() WHERE id_transaksi=$1",[id,method,method==='Tunai'?cashReceived:0,change]);
@@ -553,8 +568,8 @@ app.post('/api/internal/invoices/:source/:id/whatsapp', requireDb, adminOwner, a
         coalesce((SELECT sum(p.nominal) FROM pembayaran p WHERE p.id_booking=b.id_booking AND lower(p.status_pembayaran) IN ('success','verified','terverifikasi','berhasil','dibayar','paid','lunas')),0) AS paid
        FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster JOIN invoice i ON i.id_booking=b.id_booking WHERE b.id_booking=$1`
     : `SELECT t.kode_transaksi AS code,i.nomor_invoice AS invoice,c.nama_customer,c.no_whatsapp,cp.nama_capster,t.total_tagihan AS total,t.total_dibayar AS paid,
-        string_agg(tl.nama_layanan_snapshot,', ' ORDER BY tl.nama_layanan_snapshot) AS service
-       FROM transaksi t JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster JOIN invoice i ON i.id_transaksi=t.id_transaksi LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi WHERE t.id_transaksi=$1 GROUP BY t.id_transaksi,i.nomor_invoice,c.nama_customer,c.no_whatsapp,cp.nama_capster`;
+        ${WALKIN_SERVICES} AS service
+       FROM transaksi t JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster JOIN invoice i ON i.id_transaksi=t.id_transaksi WHERE t.id_transaksi=$1 GROUP BY t.id_transaksi,i.nomor_invoice,c.nama_customer,c.no_whatsapp,cp.nama_capster`;
   const {rows}=await pool.query(query,[id]); const invoice=rows[0];
   if(!invoice) return fail(res,404,'Invoice tidak ditemukan.');
   if(money(invoice.paid)<money(invoice.total)) return fail(res,409,'Invoice baru dapat dikirim setelah status pembayaran lunas.');
@@ -600,19 +615,32 @@ app.patch('/api/internal/services/:id', requireDb, ownerOnly, asyncRoute(async (
 }));
 app.delete('/api/internal/services/:id', requireDb, ownerOnly, asyncRoute(async (req,res) => {
   const id=Number(req.params.id); if(!Number.isSafeInteger(id)||id<1) return fail(res,400,'ID layanan tidak valid.');
-  const refs=await pool.query('SELECT EXISTS(SELECT 1 FROM booking_layanan WHERE id_layanan=$1) OR EXISTS(SELECT 1 FROM transaksi_layanan WHERE id_layanan=$1) AS used',[id]);
+  const refs=await pool.query(`SELECT EXISTS(SELECT 1 FROM booking_layanan WHERE id_layanan=$1) OR EXISTS(SELECT 1 FROM transaksi t, jsonb_array_elements(t.rincian_layanan) e WHERE (e->>'id')::bigint=$1) AS used`,[id]);
   if(refs.rows[0].used) return fail(res,409,'Layanan sudah dipakai di transaksi atau booking. Nonaktifkan lewat Edit agar riwayat tetap utuh.');
   const result=await pool.query('DELETE FROM layanan WHERE id_layanan=$1',[id]);
   if(!result.rowCount) return fail(res,404,'Layanan tidak ditemukan.');
   await audit(req.user.id,'layanan dihapus','layanan',id); res.json({ok:true});
 }));
 
+// Kategori customer dari jumlah kunjungan yang benar-benar selesai (online + walk-in): Baru 0-2, Langganan 3-9, Loyal 10+.
+const customerCategory = (visits) => visits >= 10 ? 'Loyal' : visits >= 3 ? 'Langganan' : 'Baru';
+const CUSTOMER_STATS = `SELECT c.id_customer,c.nama_customer,c.no_whatsapp,c.created_at,
+    (SELECT count(*) FROM booking b WHERE b.id_customer=c.id_customer)::int AS jumlah_booking,
+    (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer)::int AS jumlah_transaksi,
+    ((SELECT count(*) FROM booking b WHERE b.id_customer=c.id_customer AND EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai'))
+     + (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer AND t.jenis_transaksi='walk-in' AND t.status_layanan='selesai'))::int AS kunjungan_selesai
+  FROM customer c`;
 app.get('/api/internal/customers', requireDb, adminOwner, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query(
-    `SELECT c.id_customer,c.nama_customer,c.no_whatsapp,c.created_at,count(DISTINCT b.id_booking)::int AS jumlah_booking,count(DISTINCT t.id_transaksi)::int AS jumlah_transaksi
-       FROM customer c LEFT JOIN booking b ON b.id_customer=c.id_customer LEFT JOIN transaksi t ON t.id_customer=c.id_customer
-      GROUP BY c.id_customer ORDER BY c.created_at DESC LIMIT 250`);
-  res.json({ customers: rows });
+  const { rows } = await pool.query(`${CUSTOMER_STATS} ORDER BY c.created_at DESC LIMIT 250`);
+  res.json({ customers: rows.map((row) => ({ ...row, kategori: customerCategory(row.kunjungan_selesai) })) });
+}));
+// Dipakai form walk-in: nomor yang pernah tercatat mengisi nama otomatis.
+app.get('/api/internal/customers/lookup', requireDb, adminOwner, asyncRoute(async (req, res) => {
+  const raw = String(req.query.phone || '').trim();
+  const key = normalizePhone(raw);
+  if (!key) return res.json({ customer: null });
+  const { rows } = await pool.query('SELECT id_customer,nama_customer FROM customer WHERE no_whatsapp=ANY($1::text[]) ORDER BY id_customer LIMIT 1', [[key, raw, `0${key.slice(2)}`, `+${key}`]]);
+  res.json({ customer: rows[0] ? { id: rows[0].id_customer, name: rows[0].nama_customer } : null });
 }));
 
 // Capster workspace.
@@ -626,13 +654,27 @@ app.get('/api/internal/capster/schedule', requireDb, capsterOnly, asyncRoute(asy
          AND NOT EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai')
       GROUP BY b.id_booking,c.nama_customer,c.no_whatsapp ORDER BY b.tanggal_booking,b.jam_mulai LIMIT 300`, [req.user.capsterId]);
   const walkins=await pool.query(`SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,
-      t.created_at::date AS tanggal_booking,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
-      t.status_layanan AS status_booking,c.nama_customer,c.no_whatsapp,
-      string_agg(tl.nama_layanan_snapshot, ', ' ORDER BY tl.nama_layanan_snapshot) AS layanan,t.status_layanan
-      FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
+      (t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS tanggal_booking,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
+      'dikonfirmasi' AS status_booking,c.nama_customer,c.no_whatsapp,
+      ${WALKIN_SERVICES} AS layanan,CASE t.status_layanan WHEN 'sedang_dilayani' THEN 'layanan dimulai' WHEN 'selesai' THEN 'layanan selesai' ELSE 'belum dimulai' END AS status_layanan
+      FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer
       WHERE t.id_capster=$1 AND t.jenis_transaksi='walk-in' AND t.status_layanan <> 'selesai'
       GROUP BY t.id_transaksi,c.nama_customer,c.no_whatsapp ORDER BY t.created_at DESC`,[req.user.capsterId]);
   res.json({ schedule: [...rows,...walkins.rows].sort((a,b)=>String(a.tanggal_booking).localeCompare(String(b.tanggal_booking)) || String(a.jam_mulai).localeCompare(String(b.jam_mulai))) });
+}));
+app.get('/api/internal/capster/profile', requireDb, capsterOnly, asyncRoute(async (req, res) => {
+  const { rows } = await pool.query('SELECT nama_capster,spesialisasi,foto FROM capster WHERE id_capster=$1', [req.user.capsterId]);
+  if (!rows[0]) return fail(res, 404, 'Profil capster tidak ditemukan.');
+  res.json({ profile: { name: rows[0].nama_capster, specialization: rows[0].spesialisasi, photo: rows[0].foto } });
+}));
+app.patch('/api/internal/capster/profile', requireDb, capsterOnly, asyncRoute(async (req, res) => {
+  const removing = req.body?.photo === null;
+  let photo = null;
+  if (!removing) { try { photo = capsterPhoto(req.body?.photo); } catch (error) { return fail(res, 400, error.message); } if (!photo) return fail(res, 400, 'Foto wajib diisi.'); }
+  const { rowCount } = await pool.query('UPDATE capster SET foto=$2 WHERE id_capster=$1', [req.user.capsterId, photo]);
+  if (!rowCount) return fail(res, 404, 'Profil capster tidak ditemukan.');
+  await audit(req.user.id, removing ? 'foto capster dihapus' : 'foto capster diperbarui', 'capster', req.user.capsterId);
+  res.json({ ok: true, photo });
 }));
 app.get('/api/internal/capster/history', requireDb, capsterOnly, asyncRoute(async (req, res) => {
   const { rows } = await pool.query(
@@ -642,10 +684,10 @@ app.get('/api/internal/capster/history', requireDb, capsterOnly, asyncRoute(asyn
        LEFT JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE b.id_capster=$1
          AND EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai')
       GROUP BY b.id_booking,c.nama_customer ORDER BY b.tanggal_booking DESC,b.jam_mulai DESC LIMIT 200`, [req.user.capsterId]);
-  const walkins=await pool.query(`SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,t.created_at::date AS tanggal_booking,
+  const walkins=await pool.query(`SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,(t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS tanggal_booking,
       to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,'selesai' AS status_booking,c.nama_customer,
-      string_agg(tl.nama_layanan_snapshot, ', ' ORDER BY tl.nama_layanan_snapshot) AS layanan
-      FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN transaksi_layanan tl ON tl.id_transaksi=t.id_transaksi
+      ${WALKIN_SERVICES} AS layanan
+      FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer
       WHERE t.id_capster=$1 AND t.status_layanan='selesai' GROUP BY t.id_transaksi,c.nama_customer`,[req.user.capsterId]);
   res.json({ history: [...rows,...walkins.rows].sort((a,b)=>String(b.tanggal_booking).localeCompare(String(a.tanggal_booking))) });
 }));
@@ -653,7 +695,7 @@ app.get('/api/internal/capster/earnings', requireDb, capsterOnly, asyncRoute(asy
   const { rows } = await pool.query(
     `WITH served AS (
        SELECT b.tanggal_booking AS period FROM riwayat_layanan rl JOIN booking b ON b.id_booking=rl.id_booking WHERE rl.id_capster=$1 AND rl.status_layanan='layanan selesai'
-       UNION ALL SELECT created_at::date FROM transaksi WHERE id_capster=$1 AND status_layanan='selesai'
+       UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Jakarta')::date FROM transaksi WHERE id_capster=$1 AND status_layanan='selesai'
      ) SELECT period,count(*)::int AS customers,100000 + count(*) * 10000 AS earnings
        FROM served WHERE period >= now()::date - interval '30 days' GROUP BY period ORDER BY period DESC`, [req.user.capsterId]);
   res.json({ earnings: rows });
@@ -746,7 +788,7 @@ app.post('/api/internal/staff', requireDb, ownerOnly, asyncRoute(async (req, res
 }));
 app.patch('/api/internal/staff/:id', requireDb, ownerOnly, asyncRoute(async (req, res) => {
   const id=Number(req.params.id); const name=String(req.body?.name||'').trim(); const email=String(req.body?.email||'').trim().toLowerCase(); const password=String(req.body?.password||'');
-  const active=req.body?.active; const specialization=String(req.body?.specialization||'').trim()||null; let photo; try { photo=capsterPhoto(req.body?.photo); } catch(error) { return fail(res,400,error.message); } const slug=String(req.body?.slug||'').trim().toLowerCase()||null;
+  const active=req.body?.active; const specialization=String(req.body?.specialization||'').trim()||null; const slug=String(req.body?.slug||'').trim().toLowerCase()||null;
   if(!Number.isSafeInteger(id)||id<1||!name||!email||typeof active!=='boolean') return fail(res,400,'Nama, email, dan status aktif wajib valid.');
   if(password&&password.length<10) return fail(res,400,'Password baru minimal 10 karakter.');
   if(slug&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return fail(res,400,'Slug hanya boleh berisi huruf kecil, angka, dan tanda hubung.');
@@ -760,7 +802,7 @@ app.patch('/api/internal/staff/:id', requireDb, ownerOnly, asyncRoute(async (req
       ? await client.query('UPDATE pengguna SET nama_lengkap=$2,email=$3,password_hash=$4,status_aktif=$5 WHERE id_pengguna=$1 RETURNING id_pengguna,nama_lengkap,email,role,status_aktif',[id,name,email,await bcrypt.hash(password,12),active])
       : await client.query('UPDATE pengguna SET nama_lengkap=$2,email=$3,status_aktif=$4 WHERE id_pengguna=$1 RETURNING id_pengguna,nama_lengkap,email,role,status_aktif',[id,name,email,active]);
     if(staffRole==='capster') {
-      await client.query('UPDATE capster SET nama_capster=$2,spesialisasi=$3,foto=$4,slug=$5,status_aktif=$6 WHERE id_pengguna=$1',[id,name,specialization,photo,slug,active]);
+      await client.query('UPDATE capster SET nama_capster=$2,spesialisasi=$3,slug=$4,status_aktif=$5 WHERE id_pengguna=$1',[id,name,specialization,slug,active]);
     }
     await audit(req.user.id,active?'akun staf diperbarui':'akun staf dinonaktifkan','pengguna',id,client);
     await client.query('COMMIT'); res.json({user:result.rows[0]});
@@ -855,23 +897,23 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
     UNION ALL
     SELECT to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD'),b.kode_booking,'Booking online',c.nama_customer,cp.id_capster,cp.nama_capster,t.metode_pembayaran,
            t.total_dibayar,t.status_transaksi,
-           coalesce((SELECT string_agg(tl.nama_layanan_snapshot,', ' ORDER BY tl.nama_layanan_snapshot) FROM transaksi_layanan tl WHERE tl.id_transaksi=t.id_transaksi),'') ,'transaksi-booking'
+           coalesce(${WALKIN_SERVICES},'') ,'transaksi-booking'
       FROM transaksi t JOIN booking b ON b.id_booking=t.id_booking LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
      WHERE t.jenis_transaksi='booking' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
        AND NOT EXISTS (SELECT 1 FROM pembayaran p WHERE p.id_booking=b.id_booking AND lower(p.status_pembayaran) IN ('success','verified','berhasil','dibayar','paid','lunas'))
     UNION ALL
     SELECT to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD'),t.kode_transaksi,'Walk-in',c.nama_customer,cp.id_capster,cp.nama_capster,t.metode_pembayaran,
            t.total_dibayar,t.status_transaksi,
-           coalesce((SELECT string_agg(tl.nama_layanan_snapshot,', ' ORDER BY tl.nama_layanan_snapshot) FROM transaksi_layanan tl WHERE tl.id_transaksi=t.id_transaksi),'') ,'transaksi-walkin'
+           coalesce(${WALKIN_SERVICES},'') ,'transaksi-walkin'
       FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
      WHERE t.jenis_transaksi='walk-in' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
      ORDER BY 1,2`;
-  const [incomeResult,expenseResult,transactionResult,bookingResult,servedResult,serviceResult,outstandingResult,profileResult]=await Promise.all([
+  const [incomeResult,expenseResult,transactionResult,bookingResult,servedResult,serviceResult,outstandingResult]=await Promise.all([
     pool.query(incomeQuery,[start,end]),
     pool.query(`SELECT to_char(tanggal_pengeluaran,'YYYY-MM-DD') AS tanggal,kategori,deskripsi,nominal,id_pengeluaran FROM pengeluaran WHERE tanggal_pengeluaran BETWEEN $1::date AND $2::date ORDER BY tanggal_pengeluaran,id_pengeluaran`,[start,end]),
     pool.query(`SELECT t.id_transaksi,t.kode_transaksi,t.jenis_transaksi,t.id_customer,t.id_capster,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.status_layanan,t.metode_pembayaran,
                        to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD') AS tanggal,c.nama_customer,cp.nama_capster,
-                       coalesce((SELECT string_agg(tl.nama_layanan_snapshot,', ' ORDER BY tl.nama_layanan_snapshot) FROM transaksi_layanan tl WHERE tl.id_transaksi=t.id_transaksi),'') AS layanan
+                       coalesce(${WALKIN_SERVICES},'') AS layanan
                   FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
                  WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date ORDER BY t.created_at,t.id_transaksi`,[start,end]),
     pool.query(`SELECT b.id_booking,b.kode_booking,b.id_customer,b.total_harga,b.nominal_dp,b.status_booking,b.tanggal_booking::text AS tanggal,
@@ -890,17 +932,16 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
                    WHERE t.jenis_transaksi='walk-in' AND t.status_layanan='selesai' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
                 ) SELECT x.id_capster,c.nama_capster,x.tanggal,count(*)::int AS pelanggan FROM (SELECT * FROM completed_booking UNION ALL SELECT * FROM completed_walkin) x
                     JOIN capster c ON c.id_capster=x.id_capster GROUP BY x.id_capster,c.nama_capster,x.tanggal ORDER BY x.tanggal,c.nama_capster`,[start,end]),
-    pool.query(`SELECT tl.nama_layanan_snapshot AS nama_layanan,count(*)::int AS jumlah,sum(tl.subtotal)::numeric AS pendapatan
-                  FROM transaksi_layanan tl JOIN transaksi t ON t.id_transaksi=tl.id_transaksi
+    pool.query(`SELECT e->>'nama' AS nama_layanan,count(*)::int AS jumlah,sum((e->>'harga')::numeric)::numeric AS pendapatan
+                  FROM transaksi t CROSS JOIN LATERAL jsonb_array_elements(t.rincian_layanan) e
                  WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
-                 GROUP BY tl.nama_layanan_snapshot ORDER BY pendapatan DESC,tl.nama_layanan_snapshot`,[start,end]),
+                 GROUP BY e->>'nama' ORDER BY pendapatan DESC,e->>'nama'`,[start,end]),
     pool.query(`SELECT
        coalesce((SELECT sum(greatest(t.total_tagihan-t.total_dibayar,0)) FROM transaksi t WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date),0)
        + coalesce((SELECT sum(greatest(b.total_harga-coalesce(p.terbayar,0),0)) FROM booking b
              LEFT JOIN (SELECT id_booking,sum(nominal) AS terbayar FROM pembayaran WHERE lower(status_pembayaran) IN ('success','verified','berhasil','dibayar','paid','lunas') GROUP BY id_booking) p ON p.id_booking=b.id_booking
             WHERE b.tanggal_booking BETWEEN $1::date AND $2::date AND b.status_booking NOT IN ('dibatalkan','tidak_hadir')
               AND NOT EXISTS (SELECT 1 FROM transaksi t WHERE t.id_booking=b.id_booking)),0) AS outstanding`,[start,end]),
-    pool.query('SELECT nama_usaha,alamat,no_kontak FROM profil_usaha ORDER BY id_profil DESC LIMIT 1'),
   ]);
   const incomeRows=incomeResult.rows.map(row=>({...row,nominal:money(row.nominal)}));
   const expenseRows=expenseResult.rows.map(row=>({...row,nominal:money(row.nominal)}));
@@ -935,7 +976,7 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
   for(const row of bookings)ensureBucket(row.tanggal).booking++;
   for(let day=bucketStart(start,bucket);day<=end;day=addBucket(day,bucket))ensureBucket(day);
   const timeline=[...activityBuckets.values()].sort((a,b)=>a.bucket_start.localeCompare(b.bucket_start)).map(row=>({...row,selisih:row.pendapatan-row.pengeluaran}));
-  res.json({report:{filters:{granularity,anchor:String(req.query.anchor||jakartaTodayString()),start,end,bucket,comparisonStart:previousBounds[0],comparisonEnd:previousBounds[1]},business:profileResult.rows[0]||null,
+  res.json({report:{filters:{granularity,anchor:String(req.query.anchor||jakartaTodayString()),start,end,bucket,comparisonStart:previousBounds[0],comparisonEnd:previousBounds[1]},business:{nama_usaha:'Pit Stop Barbershop'},
     summary:{pendapatan:revenue,pengeluaran:expenses,selisih_operasional:revenue-expenses,jumlah_transaksi:transactions.length,jumlah_booking:bookings.length,booking_selesai:completedBookings,booking_dibatalkan:canceledBookings,booking_tidak_hadir:noShowBookings,pelanggan_unik:customerIds.size,rata_rata_tagihan:transactions.length?totalBilled/transactions.length:0,tagihan_belum_lunas:money(outstandingResult.rows[0].outstanding)},
     comparison:{pendapatan:previousRevenue,pengeluaran:previousExpenseTotal,selisih_operasional:previousRevenue-previousExpenseTotal},timeline,
     sumber_pendapatan:[...incomeBySource].map(([sumber,nominal])=>({sumber,nominal})),metode_pembayaran:[...paymentBreakdown].map(([metode_pembayaran,nominal])=>({metode_pembayaran,nominal})),

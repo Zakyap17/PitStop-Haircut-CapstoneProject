@@ -103,6 +103,13 @@ docker compose run --rm api npm run db:migrate    # migrasi web internal (backen
 ```
 Keduanya mencatat diri di tabel `schema_migrations` dengan nama berkas yang berbeda, jadi tidak bentrok. Cadangkan dulu sebelum migrasi yang mengubah struktur.
 
+**Migrasi 007 dan 008 (rincian layanan walk-in, hapus tabel tidak terpakai).** Database yang dibuat sebelum ada `schema_migrations` jangan dimigrasi lewat `db:migrate` (migrasi lama ikut diulang). Pasang berkas yang dibutuhkan saja, satu per satu, masing-masing dalam satu transaksi:
+```
+docker compose run --rm api node scripts/apply-sql.js db/migrations/007_transaksi_rincian_layanan.sql   # menambah kolom; aman dipasang sebelum deploy
+docker compose run --rm api node scripts/apply-sql.js db/migrations/008_drop_unused_tables.sql          # menghapus transaksi_layanan dan profil_usaha
+```
+Urutan: pasang 007, deploy kode terbaru (`git pull` lalu `docker compose up -d --build`), baru pasang 008. Kode lama masih membaca kedua tabel itu, jadi 008 sebelum deploy membuat jadwal capster dan laporan error 500.
+
 Akun owner pertama (sekali saja, isi `BOOTSTRAP_OWNER_*` di `backend/.env`, lalu hapus lagi):
 ```
 docker compose run --rm api npm run db:bootstrap-owner

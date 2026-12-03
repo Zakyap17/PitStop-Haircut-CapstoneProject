@@ -285,7 +285,7 @@ async function cancelBooking({ db, clock, webUrl }, { code, phone }) {
     const current = await findOwnedBooking(tx, { code, phone }, { forUpdate: true })
     if (current.status === 'dibatalkan') return toDto(current, settings) // membatalkan dua kali tidak apa-apa
     if (current.status === 'dikonfirmasi') {
-      throw conflict('dp_sudah_dibayar', 'DP sudah dibayar, jadi pembatalan dilakukan lewat kasir. Hubungi kasir untuk membatalkan atau mengubah jadwal.')
+      throw conflict('dp_sudah_dibayar', 'DP sudah dibayar, jadi pembatalan dilakukan lewat kasir. Hubungi kasir untuk membatalkan. Jadwal tetap bisa diubah lewat Ubah jadwal.')
     }
     if (current.status !== 'menunggu_pembayaran') throw conflict('not_active', 'Booking ini sudah berjalan atau selesai dan tidak bisa dibatalkan.')
     if (current.starts_text <= nowText(settings, clock)) throw conflict('already_started', 'Jadwal booking ini sudah lewat dan tidak bisa dibatalkan.')

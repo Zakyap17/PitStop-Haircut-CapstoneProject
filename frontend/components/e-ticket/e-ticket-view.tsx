@@ -187,7 +187,7 @@ export function ETicketView() {
           )}
         </nav>
       )}
-      {confirmed && !past && <p className="max-w-[520px] text-center text-sm text-muted-foreground">DP sudah dibayar. Untuk membatalkan atau mengubah jadwal, hubungi kasir.</p>}
+      {confirmed && !past && <p className="max-w-[520px] text-center text-sm text-muted-foreground">DP sudah dibayar. Jadwal masih bisa diubah lewat "Ubah jadwal" di atas; untuk membatalkan booking, hubungi kasir.</p>}
     </div>
   )
 }

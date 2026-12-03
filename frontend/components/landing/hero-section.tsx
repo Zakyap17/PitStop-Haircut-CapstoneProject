@@ -39,7 +39,7 @@ export function HeroSection() {
       className="hero-theme relative isolate min-h-svh overflow-hidden"
       style={{ '--hero-inner': colors.inner, '--hero-mid': colors.mid, '--hero-outer': colors.outer } as CSSProperties}
     >
-      <h1 className="sr-only">Pit Stop Barbershop: Fade, Crop, Shave, Kids</h1>
+      <h1 className="sr-only">Pit Stop Barbershop: Pitstop Bikin Nge Top, Shave, Kids</h1>
 
       {/* Kotak finish melayang di latar paling jauh */}
       <div ref={motion.diamondsRef} aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
@@ -56,10 +56,12 @@ export function HeroSection() {
       <div className="relative z-10 mx-auto flex min-h-svh w-full max-w-[1920px] flex-col gap-10 px-[4%] pt-28 pb-12 lg:flex-row lg:justify-between lg:pt-24">
         {/* Kolom kiri */}
         <div className="relative z-20 flex flex-col items-start gap-8 lg:py-12">
-          <Reveal as="p" afterIntro aria-hidden="true" className={titleClass}>
-            Fade
+          <Reveal as="p" afterIntro aria-hidden="true" className={cn(titleClass, 'text-[clamp(4.5rem,8.6vw,10.5rem)]')}>
+            Pitstop
             <br />
-            Crop
+            Bikin
+            <br />
+            Nge Top
           </Reveal>
           <Reveal as="p" afterIntro delay={200} className="max-w-[400px] text-[1.1rem] leading-relaxed text-white/70 lg:max-w-[300px] xl:max-w-[400px]">
             Barbershop untuk pria dan anak dengan presisi ala kru pit stop. Pilih kapster, kunci slot online, datang tanpa antre — si kecil duduk di kursi mobil

@@ -6,17 +6,17 @@ import { internalApi, type InternalUser } from '@/lib/internal-api'
 import { StaffManagement } from '@/components/internal/staff-management'
 import { ExpensesManagement, GalleryManagement, ServicesManagement } from '@/components/internal/owner-data-management'
 import { OwnerReportsPage } from '@/components/internal/owner-reports-page'
-import { AdminBookingsPage } from '@/components/internal/admin-bookings-page'
-import { AdminTransactionsPage } from '@/components/internal/admin-transactions-page'
+import { AdminOrdersPage } from '@/components/internal/admin-orders-page'
 import { AdminCapstersPage } from '@/components/internal/admin-capsters-page'
+import { CapsterProfilePage } from '@/components/internal/capster-profile-page'
 
 type Row = Record<string, unknown>
-export type ModuleKey = 'capsters' | 'bookings' | 'transactions' | 'customers' | 'services' | 'staff' | 'expenses' | 'dp-settings' | 'gallery' | 'reports' | 'audit' | 'schedule' | 'history' | 'earnings'
+export type ModuleKey = 'capsters' | 'bookings' | 'transactions' | 'customers' | 'services' | 'staff' | 'expenses' | 'dp-settings' | 'gallery' | 'reports' | 'audit' | 'schedule' | 'history' | 'earnings' | 'profile'
 const config: Record<ModuleKey, { title: string; subtitle: string; endpoint: string; key: string; columns: string[] }> = {
   capsters: { title: 'Atur Capster', subtitle: 'Atur ketersediaan akun capster aktif.', endpoint: '/api/internal/capsters', key: 'capsters', columns: [] },
   bookings: { title: 'Booking & pembayaran', subtitle: 'Kelola status layanan, reschedule, dan pembayaran booking.', endpoint: '/api/internal/bookings', key: 'bookings', columns: ['kode_booking','tanggal_booking','jam_mulai','nama_customer','no_whatsapp','layanan','nama_capster','status_booking','total_harga','nominal_dp'] },
   transactions: { title: 'Transaksi', subtitle: 'Catat transaksi walk-in dan lihat transaksi yang tersimpan.', endpoint: '/api/internal/transactions', key: 'transactions', columns: ['kode_transaksi','created_at','jenis_transaksi','nama_customer','layanan','nama_capster','kasir','total_tagihan','total_dibayar','status_transaksi','metode_pembayaran'] },
-  customers: { title: 'Pelanggan', subtitle: 'Informasi pelanggan untuk kebutuhan operasional internal.', endpoint: '/api/internal/customers', key: 'customers', columns: ['nama_customer','no_whatsapp','jumlah_booking','jumlah_transaksi','created_at'] },
+  customers: { title: 'Pelanggan', subtitle: 'Kategori dihitung dari kunjungan selesai: Baru (0-2), Langganan (3-9), Loyal (10 atau lebih).', endpoint: '/api/internal/customers', key: 'customers', columns: ['nama_customer','no_whatsapp','kategori','kunjungan_selesai','jumlah_booking','jumlah_transaksi','created_at'] },
   services: { title: 'Layanan', subtitle: 'Daftar layanan dan harga yang digunakan operasional.', endpoint: '/api/internal/services', key: 'services', columns: ['nama_layanan','deskripsi','harga','durasi_menit','status_aktif'] },
   staff: { title: 'Akun staf', subtitle: 'Kelola akses Admin/Cashier dan Capster.', endpoint: '/api/internal/staff', key: 'staff', columns: ['nama_lengkap','email','role','nama_capster','spesialisasi','status_aktif'] },
   expenses: { title: 'Pengeluaran', subtitle: 'Catat dan pantau biaya usaha.', endpoint: '/api/internal/expenses', key: 'expenses', columns: ['tanggal_pengeluaran','kategori','deskripsi','nominal'] },
@@ -26,13 +26,14 @@ const config: Record<ModuleKey, { title: string; subtitle: string; endpoint: str
   audit: { title: 'Jejak audit', subtitle: 'Catatan aktivitas internal yang tersimpan.', endpoint: '/api/internal/audit', key: 'audit', columns: ['waktu','nama_lengkap','aksi','jenis_objek','id_objek'] },
   schedule: { title: 'Jadwal saya', subtitle: 'Booking yang ditugaskan kepada Anda.', endpoint: '/api/internal/capster/schedule', key: 'schedule', columns: ['tanggal_booking','jam_mulai','nama_customer','no_whatsapp','layanan','status_booking','status_layanan'] },
   history: { title: 'Riwayat layanan', subtitle: 'Layanan yang sudah diselesaikan.', endpoint: '/api/internal/capster/history', key: 'history', columns: ['tanggal_booking','jam_mulai','kode_booking','nama_customer','layanan','status_booking'] },
+  profile: { title: 'Profil saya', subtitle: 'Ubah foto yang tampil di web customer.', endpoint: '/api/internal/capster/profile', key: 'profile', columns: [] },
   earnings: { title: 'Pendapatan saya', subtitle: 'Estimasi rekap sesuai rumus blueprint: Rp100.000 + Rp10.000 per pelanggan dilayani.', endpoint: '/api/internal/capster/earnings', key: 'earnings', columns: ['period','customers','earnings'] },
 }
 const labels: Record<string, string> = {
   kode_booking:'Kode booking',tanggal_booking:'Tanggal',jam_mulai:'Jam',nama_customer:'Pelanggan',no_whatsapp:'WhatsApp',layanan:'Layanan',nama_capster:'Capster',
   status_booking:'Status booking',total_harga:'Total',nominal_dp:'DP',jenis_pembayaran:'Jenis',nominal:'Nominal',metode_pembayaran:'Metode',status_pembayaran:'Status pembayaran',
   waktu_bayar:'Dibayar pada',kode_transaksi:'Kode transaksi',created_at:'Dibuat',jenis_transaksi:'Jenis transaksi',kasir:'Kasir',total_tagihan:'Tagihan',total_dibayar:'Terbayar',status_transaksi:'Status',
-  jumlah_booking:'Booking',jumlah_transaksi:'Transaksi',nama_layanan:'Layanan',deskripsi:'Deskripsi',harga:'Harga',durasi_menit:'Durasi (menit)',status_aktif:'Aktif',nama_lengkap:'Nama',email:'Email',role:'Role',spesialisasi:'Spesialisasi',
+  jumlah_booking:'Booking',kunjungan_selesai:'Kunjungan selesai',jumlah_transaksi:'Transaksi',nama_layanan:'Layanan',deskripsi:'Deskripsi',harga:'Harga',durasi_menit:'Durasi (menit)',status_aktif:'Aktif',nama_lengkap:'Nama',email:'Email',role:'Role',spesialisasi:'Spesialisasi',
   tanggal_pengeluaran:'Tanggal',kategori:'Kategori',pengeluaran:'Pengeluaran',persentase_dp:'DP (%)',berlaku_sejak:'Berlaku sejak',judul:'Judul',file_gambar:'Referensi gambar',tanggal:'Tanggal',pendapatan:'Pendapatan',pelanggan:'Pelanggan',
   waktu:'Waktu',aksi:'Aksi',jenis_objek:'Objek',id_objek:'ID objek',period:'Periode',customers:'Pelanggan dilayani',status_layanan:'Status layanan',
 }
@@ -74,7 +75,7 @@ export function InternalModulePage({ module, area }: { module: ModuleKey; area: 
     finally { setLoading(false) }
   }, [definition.endpoint, definition.key])
 
-  useEffect(() => { if (['reports','capsters','bookings','transactions'].includes(module)) return; void refresh() }, [module, refresh])
+  useEffect(() => { if (['reports','capsters','bookings','transactions','profile'].includes(module)) return; void refresh() }, [module, refresh])
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(''); setNotice('')
     const formElement = event.currentTarget
@@ -123,7 +124,7 @@ export function InternalModulePage({ module, area }: { module: ModuleKey; area: 
   return <>
     {!['reports','capsters','bookings','transactions'].includes(module)&&<div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[.18em] text-primary">{area === 'capster' ? 'Ruang kerja capster' : area === 'owner' ? 'Manajemen usaha' : 'Operasional'}</p><h1 className="mt-1 text-3xl font-bold">{definition.title}</h1><p className="mt-2 text-sm text-muted-foreground">{definition.subtitle}</p></div></div>}
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}{notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
-    {module==='reports'&&canManage?<OwnerReportsPage/>:module==='capsters'?<AdminCapstersPage/>:module==='bookings'?<AdminBookingsPage/>:module==='transactions'?<AdminTransactionsPage/>:module==='staff'&&canManage?<StaffManagement/>:module==='services'&&canManage?<ServicesManagement/>:module==='expenses'&&canManage?<ExpensesManagement/>:module==='gallery'&&canManage?<GalleryManagement/>:<>{form}
+    {module==='profile'?<CapsterProfilePage/>:module==='reports'&&canManage?<OwnerReportsPage/>:module==='capsters'?<AdminCapstersPage/>:module==='bookings'||module==='transactions'?<AdminOrdersPage/>:module==='staff'&&canManage?<StaffManagement/>:module==='services'&&canManage?<ServicesManagement/>:module==='expenses'&&canManage?<ExpensesManagement/>:module==='gallery'&&canManage?<GalleryManagement/>:<>{form}
     {module==='staff'&&canManage ? <section className="rounded-xl border border-border bg-card p-5"><div className="mb-4"><h2 className="font-semibold">Akun staf</h2><p className="mt-1 text-sm text-muted-foreground">Kelola profil capster dan akun admin.</p></div>{loading?<p className="text-sm text-muted-foreground">Memuat data…</p>:rows.length===0?<p className="text-sm text-muted-foreground">Belum ada akun staf.</p>:<div className="grid gap-4 md:grid-cols-2">{rows.filter((row)=>row.role!=='owner').map((row)=><article key={String(row.id_pengguna)} className="rounded-xl border border-border p-4"><div className="flex items-start justify-between gap-3"><div><h3 className="font-semibold">{String(row.nama_capster||row.nama_lengkap)}</h3><p className="text-sm text-muted-foreground">{String(row.email)} · {row.role==='capster'?'Capster':'Admin / Cashier'}</p></div><span className={`rounded-full px-2.5 py-1 text-xs ${row.status_aktif?'bg-green-100 text-green-800':'bg-muted text-muted-foreground'}`}>{row.status_aktif?'Aktif':'Nonaktif'}</span></div>{row.role==='capster'&&<dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2"><div><dt className="text-muted-foreground">Nama lengkap</dt><dd>{String(row.nama_lengkap||'—')}</dd></div><div><dt className="text-muted-foreground">Spesialisasi</dt><dd>{String(row.spesialisasi||'—')}</dd></div><div><dt className="text-muted-foreground">Foto</dt><dd className="break-all">{String(row.foto||'—')}</dd></div><div><dt className="text-muted-foreground">Slug</dt><dd>{String(row.slug||'—')}</dd></div></dl>}<div className="mt-4 flex gap-3 border-t border-border pt-3"><button className="text-sm font-medium text-primary" onClick={()=>{setEditingStaffId(Number(row.id_pengguna));setShowStaffPassword(false);window.scrollTo({top:0,behavior:'smooth'})}}>Edit</button><button className="text-sm font-medium text-red-700" onClick={()=>{if(window.confirm(`Hapus akun ${String(row.nama_lengkap)}?`))void updateRecord(`/api/internal/staff/${row.id_pengguna}`,'DELETE')}}>Hapus akun</button></div></article>)}</div>}</section> : <section className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="border-b border-border px-5 py-4"><h2 className="font-semibold">{definition.title}</h2></div>
       {loading ? <p className="p-5 text-sm text-muted-foreground">Memuat data…</p> : rows.length === 0 ? <p className="p-5 text-sm text-muted-foreground">Belum ada data.</p> : (
