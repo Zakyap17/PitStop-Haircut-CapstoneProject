@@ -107,15 +107,13 @@ export function BarberCard({ name, photo, state, selected, onSelect }: BarberCar
 
       </span>
 
-      {/* kapster terpilih: latar digelapkan, lalu centang besar muncul dan tergambar (lihat .check-* di globals.css) */}
+      {/* kapster terpilih: latar digelapkan, lalu centang kecil di pojok kiri atas muncul dan tergambar (lihat .check-* di globals.css) */}
       {selected && (
         <span aria-hidden="true" className="check-scrim pointer-events-none absolute inset-0 bg-black/60">
-          <span className="absolute top-[38%] left-1/2 -translate-x-1/2 -translate-y-1/2">
-            <span className="check-badge flex size-[58cqw] items-center justify-center rounded-full bg-accent text-accent-foreground shadow-[0_0_0_0.8cqw_rgb(0_0_0/0.35)]">
-              <svg viewBox="0 0 48 48" className="size-[62%]" fill="none" stroke="currentColor" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round">
-                <path className="check-stroke" d="M11 25.500 20.500 35 37 15" pathLength="1" />
-              </svg>
-            </span>
+          <span className="check-badge absolute top-[6%] left-[6%] flex size-[17cqw] items-center justify-center rounded-full bg-accent text-accent-foreground shadow-[0_0_0_0.8cqw_rgb(0_0_0/0.35)]">
+            <svg viewBox="0 0 48 48" className="size-[62%]" fill="none" stroke="currentColor" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round">
+              <path className="check-stroke" d="M11 25.500 20.500 35 37 15" pathLength="1" />
+            </svg>
           </span>
         </span>
       )}
