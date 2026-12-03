@@ -7,6 +7,7 @@ const { pendingMigrations, runMigrations } = require('./db/migrate')
 const { createProviderFromEnv } = require('./notifications/providers')
 const { startNotificationWorker } = require('./notifications/worker')
 const { createTryOnProviderFromEnv } = require('./tryon/providers')
+const { startPayrollFromEnv } = require('./internal/payroll')
 
 const PORT = Number(process.env.PORT || 4000)
 const HOST = process.env.HOST || '0.0.0.0'
@@ -87,6 +88,8 @@ async function main() {
   console.log(`WhatsApp: penyedia ${provider.name}${provider.name === 'console' ? ' (pesan hanya dicetak di log, tidak dikirim)' : ''}`)
   if (!webUrl) console.warn('PUBLIC_WEB_URL kosong: pesan WhatsApp tidak akan memuat tautan cek/ubah reservasi.')
   const stopWorker = startNotificationWorker({ db, provider, webUrl })
+  // Gaji harian otomatis hanya di proses yang memuat rute internal (mode all); di Docker itu container "internal".
+  const stopPayroll = startPayrollFromEnv(internalPool)
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`PitStop backend (${SERVICE}) berjalan di http://${HOST}:${PORT} (database: ${db.driver})`)
@@ -95,6 +98,7 @@ async function main() {
 
   const shutdown = () => {
     stopWorker()
+    stopPayroll()
     server.close(() => Promise.allSettled([db.close(), internalPool ? internalPool.end() : null]).finally(() => process.exit(0)))
   }
   process.on('SIGINT', shutdown)

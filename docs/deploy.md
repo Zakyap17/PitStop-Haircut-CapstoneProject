@@ -36,6 +36,8 @@ Prasyarat: Docker Engine + Compose v2 (Linux) atau Docker Desktop (Windows/Mac),
    - `FRONTEND_ORIGIN` harus memuat **alamat yang dipakai di browser** (contoh `https://pitstop.contoh.com,http://192.168.8.118:3000`). Kalau tidak, login dan aksi tulis web internal ditolak 403.
    - `WHATSAPP_PROVIDER=fonnte` dan `FONNTE_TOKEN` untuk mengirim WhatsApp sungguhan. Bawaan `console` hanya mencetak pesan (termasuk kode OTP) di `docker compose logs -f api`.
    - `PUBLIC_WEB_URL` (tautan di pesan WhatsApp) dan `TRYON_*` bila fitur try-on dipakai.
+   - Gaji harian otomatis (`PAYROLL_AUTO`, `PAYROLL_HOUR`): bawaan menyala. Container **internal** mencatat pengeluaran kategori "Gaji Karyawan" tiap hari sejak pukul 22.00 WIB
+     (capster Rp100.000 + Rp10.000 per kepala selesai, tanpa pelanggan Rp0; admin Rp100.000 per hari yang ada aktivitas). Tidak perlu migrasi. Isi `PAYROLL_AUTO=false` untuk mematikan.
    - **`TRUST_PROXY` (WAJIB diisi, ini soal keamanan).** Kosong berarti semua pengunjung dihitung sebagai satu klien: satu orang yang melewati batas percobaan
      mengunci **semua orang**, termasuk login staf (8 percobaan salah dari siapa pun mengunci semua login selama 15 menit) dan OTP. Diuji di Docker.
      Isi `TRUST_PROXY=2` kalau memakai Cloudflare Tunnel (hop: tunnel lalu web), atau `TRUST_PROXY=1` kalau web diakses langsung tanpa tunnel di Linux.

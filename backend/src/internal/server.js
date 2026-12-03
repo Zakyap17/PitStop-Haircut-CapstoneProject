@@ -1,5 +1,6 @@
 const express = require('express')
 const { internalRouter, internalPool } = require('./router')
+const { startPayrollFromEnv } = require('./payroll')
 
 /**
  * Server khusus web internal (Admin, Capster, Owner): hanya rute /api/internal, tanpa rute customer, OTP, atau worker WhatsApp.
@@ -22,7 +23,9 @@ function startInternalServer({ port, host }) {
     if (!process.env.JWT_SECRET) console.warn('JWT_SECRET kosong: login internal akan membalas 503.')
     if (!internalPool) console.warn('DATABASE_URL kosong: rute internal akan membalas 503.')
   })
+  const stopPayroll = startPayrollFromEnv(internalPool)
   const shutdown = () => {
+    stopPayroll()
     server.close(() => Promise.allSettled([internalPool ? internalPool.end() : null]).finally(() => process.exit(0)))
   }
   process.on('SIGINT', shutdown)
