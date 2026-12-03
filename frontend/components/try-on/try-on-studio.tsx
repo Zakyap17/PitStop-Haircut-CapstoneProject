@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Camera, Check, Eye, ImagePlus, RotateCcw, Save, ScanFace, Sparkles } from 'lucide-react'
 import { FacePanel } from '@/components/try-on/face-panel'
 import { StylePanel } from '@/components/try-on/style-panel'
+import { SuggestionList } from '@/components/try-on/suggestion-list'
 import { TemplateStrip } from '@/components/try-on/template-strip'
 import { useCatalog } from '@/components/providers/catalog-provider'
 import { useCamera } from '@/hooks/use-camera'
@@ -58,6 +59,8 @@ export function TryOnStudio() {
   const result = haircut ? (results[haircut.id] ?? null) : null
   const cameraActive = camera.status === 'active'
   const isSaved = haircut !== null && savedChoice?.name === haircut.name
+  // Mode analisa saja: AI memberi saran gaya bernama umum, ditampilkan sebagai daftar bernomor tanpa foto referensi galeri.
+  const hasSuggestions = analysis !== null && (analysis.suggestions?.length ?? 0) > 0
 
   const replacePhoto = (nextUrl: string | null) => {
     if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current)
@@ -194,20 +197,34 @@ export function TryOnStudio() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-3">
-        <FacePanel videoRef={camera.videoRef} cameraActive={cameraActive} photoUrl={photoUrl} />
-        <StylePanel
-          haircut={haircut}
-          hasPhoto={photoUrl !== null}
-          analyzing={analyzing}
-          resultUrl={result}
-          showReference={showReference}
-          generating={generating}
-          referenceOnly={!canGenerate}
-          onNext={() => select(activeIndex + 1)}
-          onPrevious={() => select(activeIndex - 1)}
-        />
-      </div>
+      {hasSuggestions && analysis ? (
+        <div className="flex flex-col gap-3">
+          <div className="mx-auto w-full max-w-[16rem]">
+            <FacePanel videoRef={camera.videoRef} cameraActive={cameraActive} photoUrl={photoUrl} />
+          </div>
+          <SuggestionList
+            analysis={analysis}
+            savedName={savedChoice?.name ?? null}
+            onSave={(name) => saveTryOnChoice({ name, barber: '', category: 'Saran AI' })}
+            onClear={clearTryOnChoice}
+          />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3">
+          <FacePanel videoRef={camera.videoRef} cameraActive={cameraActive} photoUrl={photoUrl} />
+          <StylePanel
+            haircut={haircut}
+            hasPhoto={photoUrl !== null}
+            analyzing={analyzing}
+            resultUrl={result}
+            showReference={showReference}
+            generating={generating}
+            referenceOnly={!canGenerate}
+            onNext={() => select(activeIndex + 1)}
+            onPrevious={() => select(activeIndex - 1)}
+          />
+        </div>
+      )}
 
       {message && (
         <p role="alert" className="rounded-xl border border-destructive/40 bg-card px-4 py-3 text-sm leading-relaxed">
@@ -215,7 +232,7 @@ export function TryOnStudio() {
         </p>
       )}
 
-      {analysis && (
+      {analysis && !hasSuggestions && (
         <section aria-label="Hasil analisa AI" className="flex flex-col gap-1.5 rounded-2xl border border-border-strong bg-card p-4">
           <p className="text-[11px] font-medium tracking-[0.18em] text-muted-foreground uppercase">Hasil analisa AI</p>
           <p className="text-sm font-semibold">

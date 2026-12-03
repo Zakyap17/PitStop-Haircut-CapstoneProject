@@ -1,6 +1,6 @@
 const { test, describe } = require('node:test')
 const assert = require('node:assert/strict')
-const { createGeminiProvider, createOpenAiProvider, createOpenRouterProvider, createTryOnProviderFromEnv, parseAnalysis } = require('../src/tryon/providers')
+const { buildAnalysisPrompt, createGeminiProvider, createOpenAiProvider, createOpenRouterProvider, createTryOnProviderFromEnv, parseAnalysis } = require('../src/tryon/providers')
 const { startTestServer } = require('./helpers')
 
 /** Base64 yang cukup panjang untuk lolos validasi ukuran minimum (isinya tidak dibaca oleh stub). */
@@ -17,8 +17,11 @@ function stubProvider() {
       calls.push(input)
       return { mimeType: 'image/png', base64: 'SElMTE8=' }
     },
-    async analyze({ haircuts }) {
-      calls.push({ analyzed: haircuts.length })
+    async analyze({ haircuts, mode }) {
+      calls.push({ analyzed: haircuts.length, mode })
+      if (mode === 'suggestions') {
+        return { faceDetected: true, faceShape: 'oval', hairType: 'ikal tebal', summary: 'Wajah oval.', recommendedIds: [], suggestions: [{ name: 'French Crop', reason: 'Rapi untuk rambut ikal.' }, { name: 'Textured Crop', reason: 'Volume terjaga.' }] }
+      }
       return { faceDetected: true, faceShape: 'oval', hairType: 'lurus', summary: 'Cocok.', recommendedIds: haircuts.slice(0, 2).map((item) => item.id) }
     },
   }
@@ -254,5 +257,97 @@ describe('penyedia AI', () => {
     assert.equal(createTryOnProviderFromEnv({ TRYON_API_KEY: 'k', TRYON_PROVIDER: 'OpenAI' }).name, 'openai')
     assert.equal(createTryOnProviderFromEnv({ TRYON_API_KEY: 'k', TRYON_PROVIDER: 'openrouter' }).name, 'openrouter')
     assert.throws(() => createTryOnProviderFromEnv({ TRYON_API_KEY: 'k', TRYON_PROVIDER: 'lain' }), /tidak dikenal/)
+  })
+})
+
+describe('prompt analisa wajah', () => {
+  const haircuts = [
+    { id: 'skullet', name: 'Skullet', category: 'Umum' },
+    { id: 'textured-crop', name: 'Textured Crop', category: 'Modern' },
+  ]
+  const prompt = buildAnalysisPrompt(haircuts)
+
+  test('memuat seluruh gaya toko sebagai pilihan id', () => {
+    assert.match(prompt, /- skullet: Skullet \(Umum\)/)
+    assert.match(prompt, /- textured-crop: Textured Crop \(Modern\)/)
+  })
+
+  test('menilai rambut sekarang dulu dan menempatkan gaya ekstrem sebagai pilihan terakhir', () => {
+    assert.ok(prompt.indexOf('CURRENT hair') < prompt.indexOf('Face shape'), 'rambut sekarang dinilai sebelum bentuk wajah')
+    assert.match(prompt, /extreme or novelty cuts .*last resort/)
+    assert.match(prompt, /never put it first/)
+  })
+
+  test('meminta ringkasan yang menyebut gaya terbaik dan jenis rambut yang spesifik', () => {
+    assert.match(prompt, /name the best style/)
+    assert.match(prompt, /texture, thickness and length/)
+  })
+
+  test('masih meminta JSON dengan kunci yang dibaca parseAnalysis', () => {
+    for (const key of ['faceDetected', 'faceShape', 'hairType', 'summary', 'recommendedIds']) assert.ok(prompt.includes(`"${key}"`), key)
+  })
+})
+
+describe('saran gaya (mode analisa saja)', () => {
+  test('mengembalikan saran bernama beserta alasan dan tidak memuat galeri', async () => {
+    const provider = stubProvider()
+    const api = await startTestServer({ tryOnProvider: provider, tryOnGenerate: false })
+    try {
+      const response = await api.post('/api/try-on/analyze', { photo: IMAGE })
+      assert.equal(response.status, 200)
+      assert.deepEqual(response.body.suggestions.map((item) => item.name), ['French Crop', 'Textured Crop'])
+      assert.equal(response.body.suggestions[0].reason, 'Rapi untuk rambut ikal.')
+      assert.deepEqual(response.body.recommendedIds, [])
+      assert.deepEqual(provider.calls[0], { analyzed: 0, mode: 'suggestions' }, 'galeri tidak dikirim ke AI')
+    } finally {
+      await api.close()
+    }
+  })
+
+  test('mode pasang gaya di foto tetap memilih dari galeri dan tanpa saran bebas', async () => {
+    const provider = stubProvider()
+    const api = await startTestServer({ tryOnProvider: provider })
+    try {
+      const response = await api.post('/api/try-on/analyze', { photo: IMAGE })
+      assert.equal(response.body.recommendedIds.length, 2)
+      assert.deepEqual(response.body.suggestions, [])
+      assert.equal(provider.calls[0].mode, 'gallery')
+    } finally {
+      await api.close()
+    }
+  })
+
+  test('parseAnalysis: membersihkan nama, membuang kembar, membatasi 5 saran', () => {
+    const reply = JSON.stringify({
+      faceDetected: true,
+      faceShape: 'bulat',
+      hairType: 'lurus tipis',
+      summary: 'x',
+      suggestions: [
+        { name: '  French   Crop ', reason: 'a' },
+        { name: 'french crop', reason: 'kembar' },
+        { name: '', reason: 'tanpa nama' },
+        { name: 'Undercut', reason: 'b' },
+        { name: 'Quiff', reason: 'c' },
+        { name: 'Side Part', reason: 'd' },
+        { name: 'Pompadour', reason: 'e' },
+        { name: 'Buzz Cut', reason: 'f' },
+      ],
+    })
+    const parsed = parseAnalysis(reply, [], 'suggestions')
+    assert.deepEqual(parsed.suggestions.map((item) => item.name), ['French Crop', 'Undercut', 'Quiff', 'Side Part', 'Pompadour'])
+    assert.deepEqual(parsed.recommendedIds, [])
+    assert.throws(() => parseAnalysis('{"faceDetected":true,"suggestions":[]}', [], 'suggestions'), /saran/)
+    assert.equal(parseAnalysis('{"faceDetected":false}', [], 'suggestions').faceDetected, false)
+  })
+
+  test('prompt saran: 5 gaya bernama umum, tidak terikat daftar toko, kunci JSON benar', () => {
+    const prompt = buildAnalysisPrompt([{ id: 'skullet', name: 'Skullet', category: 'Umum' }], 'suggestions')
+    assert.match(prompt, /exactly 5 haircuts/)
+    assert.match(prompt, /French Crop/)
+    assert.ok(!prompt.includes('skullet: Skullet'), 'daftar galeri tidak ikut')
+    assert.ok(prompt.indexOf('CURRENT hair') < prompt.indexOf('Face shape'))
+    assert.match(prompt, /last resort/)
+    for (const key of ['faceDetected', 'faceShape', 'hairType', 'summary', 'suggestions', 'name', 'reason']) assert.ok(prompt.includes(`"${key}"`), key)
   })
 })

@@ -60,11 +60,14 @@ function tryOnRouter({ db, tryOnProvider, canGenerate = true, limits }) {
   router.post('/try-on/analyze', ...guard, async (req, res) => {
     const parsed = analyzeSchema.safeParse(req.body)
     if (!parsed.success) throw badRequest('invalid_input', 'Foto tidak valid. Gunakan foto JPG, PNG, atau WebP yang lebih kecil.')
-    const haircuts = await loadHaircuts(db)
-    const analysis = await callProvider('analyze', { photo: parsed.data.photo, haircuts })
+    // Mode analisa saja (canGenerate=false): AI menyebut 5 saran gaya bernama umum beserta alasannya, tanpa dibatasi galeri toko.
+    // Kalau pasang gaya di foto aktif, AI memilih dari galeri karena tiap gaya butuh foto referensi.
+    const mode = canGenerate ? 'gallery' : 'suggestions'
+    const haircuts = mode === 'gallery' ? await loadHaircuts(db) : []
+    const analysis = await callProvider('analyze', { photo: parsed.data.photo, haircuts, mode })
     if (!analysis.faceDetected) throw new HttpError(422, 'no_face', 'Wajah tidak terdeteksi. Pakai foto yang menghadap depan dengan cahaya cukup.')
     res.set('Cache-Control', 'no-store')
-    res.json({ faceShape: analysis.faceShape, hairType: analysis.hairType, summary: analysis.summary, recommendedIds: analysis.recommendedIds })
+    res.json({ faceShape: analysis.faceShape, hairType: analysis.hairType, summary: analysis.summary, recommendedIds: analysis.recommendedIds, suggestions: analysis.suggestions ?? [] })
   })
 
   // Langkah 2: AI memasang gaya yang dipilih di foto pelanggan.

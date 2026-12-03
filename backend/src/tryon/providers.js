@@ -25,13 +25,44 @@ function buildPrompt(haircutName) {
   ].join(' ')
 }
 
-/** Prompt analisa: AI menilai wajah di foto lalu memilih gaya dari daftar toko (hanya id dari daftar yang dipakai). */
-function buildAnalysisPrompt(haircuts) {
-  const list = haircuts.map((item) => `- ${item.id}: ${item.name} (${item.category})`).join('\n')
+/** Cara menilai yang sama untuk kedua mode analisa: rambut sekarang dulu, lalu bentuk wajah, lalu kepraktisan. */
+const JUDGING_RULES = [
+  'Judge in this order:',
+  "1. The customer's CURRENT hair: texture (straight, wavy, curly, coily), thickness and density, length, and hairline. Prefer styles that work with this hair as it is now. A style that needs a very different texture, a much shorter length, or a hairline the customer does not have is a poor match.",
+  '2. Face shape: prefer cuts that balance it (for example add height to a round face, soften a square jaw).',
+  '3. Practicality: most customers want something they can wear to work or school every day. Treat extreme or novelty cuts (shaved patterns, skullet, mohawk, very long mullets and the like) as a last resort. Recommend one only if no everyday style fits, and never put it first unless it is clearly the best match.',
+  'Do not pick a style just because its name sounds trendy.',
+]
+
+/**
+ * Mode "suggestions" (analisa saja): AI tidak dibatasi galeri toko dan menyebut 5 gaya bernama umum beserta alasannya.
+ * Hasilnya ditampilkan sebagai daftar bernomor, tanpa foto referensi.
+ */
+function buildSuggestionsPrompt() {
   return [
-    'You are a professional barber. Look at the customer photo and judge which haircuts from the shop list suit their face.',
+    'You are an honest, experienced barber at a barbershop in Indonesia. Look at the customer photo and suggest exactly 5 haircuts that suit this customer.',
+    ...JUDGING_RULES,
+    'Name each haircut by the well-known name a barber in Indonesia would recognise (for example French Crop, Textured Crop, Low Taper Fade, Undercut, Pompadour, Side Part, Buzz Cut, Quiff, Curly Fringe). Do not repeat the same cut under two names.',
     'Reply with JSON only, with exactly these keys:',
-    '{"faceDetected": boolean, "faceShape": one of "oval" | "bulat" | "persegi" | "lonjong" | "hati" | "berlian", "hairType": short description in Indonesian (for example "lurus tebal"), "summary": one or two sentences in Indonesian explaining why the chosen styles suit this face, "recommendedIds": array of 3 to 5 ids from the list, best match first}.',
+    '{"faceDetected": boolean, "faceShape": one of "oval" | "bulat" | "persegi" | "lonjong" | "hati" | "berlian", "hairType": short description in Indonesian covering texture, thickness and length (for example "ikal tebal, panjang sedang"), "summary": one sentence in Indonesian about this customer\'s face and hair, "suggestions": array of exactly 5 objects, best match first, each {"name": the haircut name, "reason": one short sentence in Indonesian saying specifically why it suits THIS customer\'s hair and face, no generic praise}}.',
+    'If there is no clear human face in the photo, set faceDetected to false and use empty values for the rest.',
+  ].join('\n')
+}
+
+/**
+ * Prompt analisa: AI menilai wajah dan rambut di foto lalu memilih gaya dari daftar toko (hanya id dari daftar yang dipakai).
+ * Urutan penilaian sengaja dibuat eksplisit: rambut yang sekarang dulu, baru bentuk wajah, lalu kepraktisan. Tanpa arahan ini model
+ * cenderung memilih gaya yang namanya paling mencolok (mis. skullet) untuk wajah dan rambut apa pun.
+ */
+function buildAnalysisPrompt(haircuts, mode = 'gallery') {
+  if (mode === 'suggestions') return buildSuggestionsPrompt()
+  const list =haircuts.map((item) => `- ${item.id}: ${item.name} (${item.category})`).join('\n')
+  return [
+    'You are an honest, experienced barber at a barbershop in Indonesia. Look at the customer photo and recommend haircuts from the shop list.',
+    ...JUDGING_RULES,
+    'If the list has few good matches, recommend fewer ids rather than padding with poor ones.',
+    'Reply with JSON only, with exactly these keys:',
+    '{"faceDetected": boolean, "faceShape": one of "oval" | "bulat" | "persegi" | "lonjong" | "hati" | "berlian", "hairType": short description in Indonesian covering texture, thickness and length (for example "ikal tebal, panjang sedang"), "summary": two sentences in Indonesian: name the best style (the first id) and say specifically why it suits this customer\'s hair and face, no generic praise, "recommendedIds": array of 1 to 5 ids from the list, best match first}.',
     'If there is no clear human face in the photo, set faceDetected to false and use empty values for the rest.',
     'Only use ids that appear in this list:',
     list,
@@ -39,14 +70,31 @@ function buildAnalysisPrompt(haircuts) {
 }
 
 /** Membaca jawaban analisa dari AI dan hanya menyisakan id yang benar-benar ada di daftar toko. */
-function parseAnalysis(raw, haircuts) {
+function parseAnalysis(raw, haircuts, mode = 'gallery') {
   let data
   try {
     data = JSON.parse(String(raw).replace(/^```(?:json)?\s*|\s*```$/g, ''))
   } catch {
     throw new Error('Jawaban analisa bukan JSON yang valid.')
   }
-  if (!data || data.faceDetected === false) return { faceDetected: false, faceShape: '', hairType: '', summary: '', recommendedIds: [] }
+  if (!data || data.faceDetected === false) return { faceDetected: false, faceShape: '', hairType: '', summary: '', recommendedIds: [], suggestions: [] }
+  if (mode === 'suggestions') {
+    // Nama dan alasan dipotong dan dibersihkan; nama kembar (tanpa memandang huruf besar/kecil) dibuang.
+    const seen = new Set()
+    const suggestions = (Array.isArray(data.suggestions) ? data.suggestions : [])
+      .map((item) => ({ name: String(item?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60), reason: String(item?.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 220) }))
+      .filter((item) => item.name && !seen.has(item.name.toLowerCase()) && seen.add(item.name.toLowerCase()))
+      .slice(0, 5)
+    if (!suggestions.length) throw new Error('Analisa tidak memberi saran gaya.')
+    return {
+      faceDetected: true,
+      faceShape: String(data.faceShape ?? '').slice(0, 30),
+      hairType: String(data.hairType ?? '').slice(0, 60),
+      summary: String(data.summary ?? '').slice(0, 300),
+      recommendedIds: [],
+      suggestions,
+    }
+  }
   const known = new Set(haircuts.map((item) => item.id))
   const recommendedIds = [...new Set((Array.isArray(data.recommendedIds) ? data.recommendedIds : []).filter((id) => known.has(id)))].slice(0, 5)
   if (!recommendedIds.length) throw new Error('Analisa tidak memilih gaya yang ada di daftar.')
@@ -56,6 +104,7 @@ function parseAnalysis(raw, haircuts) {
     hairType: String(data.hairType ?? '').slice(0, 60),
     summary: String(data.summary ?? '').slice(0, 400),
     recommendedIds,
+    suggestions: [],
   }
 }
 
@@ -101,12 +150,12 @@ function createGeminiProvider({ apiKey, model = 'gemini-2.5-flash-image', analys
       }
       return { mimeType: image.mimeType ?? image.mime_type ?? 'image/png', base64: image.data }
     },
-    async analyze({ photo, haircuts }) {
+    async analyze({ photo, haircuts, mode }) {
       const response = await fetchImpl(`${GEMINI_BASE}/${encodeURIComponent(analysisModel)}:generateContent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: buildAnalysisPrompt(haircuts) }, { inline_data: { mime_type: photo.mimeType, data: photo.base64 } }] }],
+          contents: [{ parts: [{ text: buildAnalysisPrompt(haircuts, mode) }, { inline_data: { mime_type: photo.mimeType, data: photo.base64 } }] }],
           generationConfig: { responseMimeType: 'application/json' },
         }),
         signal: AbortSignal.timeout(timeoutMs),
@@ -115,7 +164,7 @@ function createGeminiProvider({ apiKey, model = 'gemini-2.5-flash-image', analys
       const data = await response.json()
       const text = (data?.candidates?.[0]?.content?.parts ?? []).map((part) => part.text).find(Boolean)
       if (!text) throw new Error(`Gemini tidak mengembalikan analisa (${data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || 'kosong'}).`)
-      return parseAnalysis(text, haircuts)
+      return parseAnalysis(text, haircuts, mode)
     },
   }
 }
@@ -144,7 +193,7 @@ function createOpenAiProvider({ apiKey, model = 'gpt-image-1', analysisModel = '
       if (!base64) throw new Error('OpenAI tidak mengembalikan gambar.')
       return { mimeType: 'image/png', base64 }
     },
-    async analyze({ photo, haircuts }) {
+    async analyze({ photo, haircuts, mode }) {
       const response = await fetchImpl('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
@@ -155,7 +204,7 @@ function createOpenAiProvider({ apiKey, model = 'gpt-image-1', analysisModel = '
             {
               role: 'user',
               content: [
-                { type: 'text', text: buildAnalysisPrompt(haircuts) },
+                { type: 'text', text: buildAnalysisPrompt(haircuts, mode) },
                 { type: 'image_url', image_url: { url: `data:${photo.mimeType};base64,${photo.base64}` } },
               ],
             },
@@ -167,7 +216,7 @@ function createOpenAiProvider({ apiKey, model = 'gpt-image-1', analysisModel = '
       const data = await response.json()
       const text = data?.choices?.[0]?.message?.content
       if (!text) throw new Error('OpenAI tidak mengembalikan analisa.')
-      return parseAnalysis(text, haircuts)
+      return parseAnalysis(text, haircuts, mode)
     },
   }
 }
@@ -222,7 +271,7 @@ function createOpenRouterProvider({
       }
       throw new Error('OpenRouter tidak mengembalikan gambar.')
     },
-    async analyze({ photo, haircuts }) {
+    async analyze({ photo, haircuts, mode }) {
       // Model yang penuh (429), sedang error (5xx), atau sudah dihapus (404) dilewati; kegagalan lain (mis. 401, 402) langsung dilaporkan.
       const skippable = new Set([404, 408, 429, 500, 502, 503, 504])
       const failures = []
@@ -234,7 +283,7 @@ function createOpenRouterProvider({
             headers,
             body: JSON.stringify({
               model: name,
-              messages: [{ role: 'user', content: [{ type: 'text', text: buildAnalysisPrompt(haircuts) }, reference(photo)] }],
+              messages: [{ role: 'user', content: [{ type: 'text', text: buildAnalysisPrompt(haircuts, mode) }, reference(photo)] }],
             }),
             signal: AbortSignal.timeout(analysisTimeoutMs),
           })
@@ -257,7 +306,7 @@ function createOpenRouterProvider({
           continue
         }
         try {
-          return parseAnalysis(text, haircuts)
+          return parseAnalysis(text, haircuts, mode)
         } catch (error) {
           failures.push(`${name}: ${error.message}`)
         }
