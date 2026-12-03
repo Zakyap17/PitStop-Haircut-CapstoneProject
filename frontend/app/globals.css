@@ -393,12 +393,63 @@ html.lenis body {
   animation: marquee 22s linear infinite;
 }
 
+/* Centang besar pada kartu kapster yang dipilih: latar menggelap, lingkaran membesar sedikit melewati ukuran akhir, lalu tanda centang tergambar. */
+@keyframes check-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes check-badge-pop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.check-scrim {
+  animation: check-scrim-in 0.25s ease-out both;
+}
+.check-badge {
+  animation: check-badge-pop 0.45s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+}
+.check-stroke {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: check-draw 0.4s ease-out 0.28s forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-y,
   .animate-spin-once,
   .animate-marquee,
   .hero-center-float {
     animation: none;
+  }
+  .check-scrim,
+  .check-badge {
+    animation: none;
+  }
+  .check-stroke {
+    animation: none;
+    stroke-dashoffset: 0;
   }
   .hero-stage-in {
     animation: none;
