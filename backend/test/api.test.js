@@ -85,7 +85,7 @@ describe('membuat booking (DP manual)', () => {
     const created = await api.post('/api/reservations', booking({ serviceId: 'hair-coloring', time: '10:00', customerPhone: '0812-3456-0001' }))
     assert.equal(created.status, 201)
     const r = created.body.reservation
-    assert.match(r.code, /^PS-\d{4}$/)
+    assert.match(r.code, /^BO-\d{4}$/)
     assert.deepEqual([r.serviceId, r.serviceName, r.durationMinutes, r.price, r.barberName, r.date, r.time, r.status], ['hair-coloring', 'Hair Coloring', 90, 120000, 'Rizky', '2026-11-25', '10:00', 'menunggu_pembayaran'])
     assert.deepEqual([r.durationMinutes, r.reservedMinutes], [90, 120], 'layanan 90 menit menahan 2 slot (120 menit)')
     assert.equal(r.customerPhone, '6281234560001')
@@ -185,7 +185,7 @@ describe('cek, ubah, dan batalkan (identitas = nomor WhatsApp)', () => {
   })
 
   test('cek dengan kode berantakan dan nomor dalam format berbeda', async () => {
-    const result = await api.post('/api/reservations/lookup', { code: `  ps ${code.slice(3)} `, phone: '+62 812-0009-9001' })
+    const result = await api.post('/api/reservations/lookup', { code: `  bo ${code.slice(3)} `, phone: '+62 812-0009-9001' })
     assert.equal(result.status, 200)
     assert.equal(result.body.reservation.code, code)
     assert.equal(result.body.reservation.hairstyle, 'Low Taper Fade')

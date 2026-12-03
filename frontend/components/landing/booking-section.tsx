@@ -8,6 +8,7 @@ import { ScheduleFields } from '@/components/booking/schedule-fields'
 import { ServiceList } from '@/components/booking/service-list'
 import { StepLegend } from '@/components/booking/step-legend'
 import { useBookingForm } from '@/hooks/use-booking-form'
+import { useKnownCustomerName } from '@/hooks/use-known-customer-name'
 
 const FORM_ID = 'form-reservasi'
 
@@ -21,6 +22,7 @@ const inputClass =
 export function BookingSection() {
   const form = useBookingForm()
   const { booking: rules } = useCatalog()
+  const knownName = useKnownCustomerName(form.customerPhone, form.customerName, form.setCustomerName)
 
   return (
     <section id="reservasi" className="theme-alt relative overflow-hidden bg-background pb-24 md:pb-32">
@@ -62,17 +64,6 @@ export function BookingSection() {
                 <StepLegend step={4} title="Data kamu" />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="flex flex-col gap-2 text-sm font-medium">
-                    Nama
-                    <input
-                      required
-                      value={form.customerName}
-                      onChange={(event) => form.setCustomerName(event.target.value)}
-                      autoComplete="name"
-                      placeholder="Nama lengkap"
-                      className={inputClass}
-                    />
-                  </label>
-                  <label className="flex flex-col gap-2 text-sm font-medium">
                     Nomor WhatsApp
                     <input
                       required
@@ -85,6 +76,23 @@ export function BookingSection() {
                       aria-describedby="phone-hint"
                       className={inputClass}
                     />
+                  </label>
+                  <label className="flex flex-col gap-2 text-sm font-medium">
+                    Nama
+                    <input
+                      required
+                      value={form.customerName}
+                      onChange={(event) => form.setCustomerName(event.target.value)}
+                      autoComplete="name"
+                      placeholder="Nama lengkap"
+                      aria-describedby="name-hint"
+                      className={inputClass}
+                    />
+                    {knownName && (
+                      <span id="name-hint" className="text-xs font-normal text-muted-foreground">
+                        Nomor ini pernah dipakai bertransaksi, nama terisi otomatis. Boleh kamu ubah.
+                      </span>
+                    )}
                   </label>
                 </div>
                 <p id="phone-hint" className="mt-3 text-xs leading-relaxed text-muted-foreground">

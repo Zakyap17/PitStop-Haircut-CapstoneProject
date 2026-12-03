@@ -195,7 +195,7 @@ describe('pembayaran DP online', () => {
     assert.deepEqual(trx, { paid: after.dp.nominal, status: 'belum', method: 'QRIS' })
 
     await api.tick(provider)
-    const proof = provider.sent.filter((m) => m.to === normalizePhone(phone) && /PS-\d+/.test(m.message))
+    const proof = provider.sent.filter((m) => m.to === normalizePhone(phone) && /BO-\d+/.test(m.message))
     assert.ok(proof.length >= 1, 'bukti booking terkirim lewat worker setelah dikonfirmasi')
     const kinds = (await api.db.query(`SELECT jenis_pesan AS kind FROM notifikasi_whatsapp n JOIN booking b ON b.id_booking = n.id_booking WHERE b.kode_booking = $1`, [code])).rows.map((r) => r.kind)
     assert.ok(kinds.includes('bukti_booking'), kinds.join(','))

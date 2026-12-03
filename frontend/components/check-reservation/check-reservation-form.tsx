@@ -15,7 +15,7 @@ export function CheckReservationForm() {
   const router = useRouter()
   const [code, setCode] = useState('')
 
-  // Tautan dari pesan WhatsApp membawa ?kode=PS-1234 supaya pelanggan cukup mengisi nomor WhatsApp-nya.
+  // Tautan dari pesan WhatsApp membawa ?kode=BO-1234 supaya pelanggan cukup mengisi nomor WhatsApp-nya.
   useEffect(() => {
     const fromLink = new URLSearchParams(window.location.search).get('kode')
     if (fromLink) setCode(fromLink.toUpperCase().slice(0, 12))
@@ -50,11 +50,11 @@ export function CheckReservationForm() {
             setMessage(null)
           }}
           autoComplete="off"
-          placeholder="PS-4821"
+          placeholder="BO-4821"
           aria-describedby="code-hint"
           className={`${inputClass} font-mono tracking-widest`}
         />
-        <span id="code-hint">Kode ada di e-tiket, formatnya PS- diikuti 4 angka.</span>
+        <span id="code-hint">Kode ada di e-tiket, formatnya BO- diikuti 4 angka (booking lama berawalan PS-).</span>
       </label>
 
       <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">

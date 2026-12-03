@@ -39,7 +39,7 @@ function FilterBar({value,onChange,fields,shown,total}:{value:Record<string,stri
     {fields.map(field=>field.options
       ?<select key={field.key} aria-label={field.label} value={value[field.key]||''} onChange={e=>onChange({...value,[field.key]:e.target.value})} className="rounded-lg border border-input bg-background px-3 py-1.5 text-sm"><option value="">{field.label}: semua</option>{field.options.map(option=><option key={option} value={option}>{option}</option>)}</select>
       :<input key={field.key} aria-label={field.label} value={value[field.key]||''} onChange={e=>onChange({...value,[field.key]:e.target.value})} placeholder={field.label} className="min-w-[200px] flex-1 rounded-lg border border-input bg-background px-3 py-1.5 text-sm"/>)}
-    {active&&<button type="button" onClick={()=>onChange({})} className="text-xs font-semibold text-primary underline">Reset filter</button>}
+    {active&&<button type="button" onClick={()=>onChange({})} className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-soft/70">Reset filter</button>}
     <span className="ml-auto text-xs text-muted-foreground">{shown} dari {total} baris</span>
   </div>
 }

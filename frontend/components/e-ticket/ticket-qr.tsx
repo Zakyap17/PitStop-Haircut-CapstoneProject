@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { buildQrMatrix, QR_QUIET_ZONE } from '@/lib/qr'
 
 /**
- * QR code berisi kode booking (contoh "PS-8259"). Kasir memindainya untuk mencari booking.
+ * QR code berisi kode booking (contoh "BO-8259"). Kasir memindainya untuk mencari booking.
  * Digambar sebagai SVG dari matriks modul, bukan dari HTML mentah, dan memakai warna terang di sekelilingnya
  * (zona tenang) agar tetap terbaca di tema gelap.
  */

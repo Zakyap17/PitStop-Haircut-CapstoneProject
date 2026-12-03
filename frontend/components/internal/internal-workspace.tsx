@@ -19,7 +19,7 @@ const navByRole = {
     ['Atur Capster', '/admin/capsters'], ['Booking & Transaksi', '/admin/bookings'], ['Pelanggan', '/admin/customers'],
   ],
   capster: [
-    ['Dashboard', '/capster'], ['Jadwal Saya', '/capster/schedule'], ['Riwayat Layanan', '/capster/history'], ['Pendapatan Saya', '/capster/earnings'], ['Profil Saya', '/capster/profile'],
+    ['Dashboard', '/capster'], ['Jadwal & Riwayat', '/capster/schedule'], ['Pendapatan Saya', '/capster/earnings'], ['Profil Saya', '/capster/profile'],
   ],
 } satisfies Record<InternalUser['role'], string[][]>
 
@@ -87,7 +87,7 @@ export function InternalWorkspace({ children, allowed }: { children: ReactNode; 
         </nav>
         <div className="mt-auto border-t border-border pt-4">
           <p className="text-sm font-semibold">{user.name}</p><p className="mb-3 text-xs text-muted-foreground">{roleNames[user.role]}</p>
-          <button onClick={logout} className="text-sm text-primary hover:underline">Keluar</button>
+          <button onClick={logout} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-soft/70">Keluar</button>
         </div>
       </aside>
       <div className={`min-w-0 transition-[margin] duration-200 ${collapsed ? 'lg:ml-0' : 'lg:ml-64'}`}>

@@ -19,7 +19,7 @@ function gatewayFailure(error) {
   return new HttpError(502, 'payment_gateway_error', 'Pembayaran online sedang tidak tersedia. Coba lagi sebentar lagi atau bayar lewat transfer manual.')
 }
 
-/** Kode booking dari order id "PS-1234-ab12cd" (kode + akhiran unik per percobaan bayar). */
+/** Kode booking dari order id "BO-1234-ab12cd" (kode + akhiran unik per percobaan bayar). */
 function codeFromOrderId(orderId) {
   return String(orderId ?? '').replace(/-[A-Za-z0-9]+$/, '')
 }

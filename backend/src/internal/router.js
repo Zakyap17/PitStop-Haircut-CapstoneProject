@@ -7,7 +7,7 @@ const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { Pool } = require('pg');
+const { Pool, types: pgTypes } = require('pg');
 const { normalizePhone } = require('../lib/phone');
 
 const app = express.Router();
@@ -16,7 +16,7 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const allowedOrigins = (process.env.FRONTEND_ORIGIN || 'http://localhost:3000').split(',').map((item) => item.trim());
 const loginFailures = new Map();
 const pool = process.env.DATABASE_URL
-  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined, connectionTimeoutMillis: 10000, idleTimeoutMillis: 30000, keepAlive: true, keepAliveInitialDelayMillis: 10000, max: 10 })
+  ? new Pool({ connectionString: process.env.DATABASE_URL, types: { getTypeParser: (oid, format) => (oid === 1082 ? (value) => value : pgTypes.getTypeParser(oid, format)) }, ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined, connectionTimeoutMillis: 10000, idleTimeoutMillis: 30000, keepAlive: true, keepAliveInitialDelayMillis: 10000, max: 10 })
   : null;
 const roles = ['owner', 'admin', 'capster'];
 
@@ -132,9 +132,22 @@ const cookieOptions = () => ({ httpOnly: true, secure: process.env.COOKIE_SECURE
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const money = (value) => Number(value || 0);
 const dateToday = "(now() AT TIME ZONE 'Asia/Jakarta')::date";
+// Booking yang sudah dikonfirmasi berarti DP-nya sudah dibayar (e-tiket customer "Tiketmu sudah siap"). Kalau status diubah langsung
+// di tabel booking, baris DP di tabel pembayaran masih "menunggu" atau tidak ada, sehingga halaman admin tetap menulis belum dibayar.
+// Fungsi ini menyamakannya (aman dipanggil berulang): baris DP menunggu ditutup, dan DP yang tidak punya catatan sama sekali dibuat.
+const DP_CONFIRMED = "('dikonfirmasi','terkonfirmasi','confirmed','menunggu antrean','sedang_dilayani','selesai','customer terlambat')";
+async function reconcileDp() {
+  await pool.query(`UPDATE pembayaran p SET status_pembayaran='dibayar',waktu_bayar=coalesce(p.waktu_bayar,now()),
+      metode_pembayaran=CASE WHEN coalesce(p.metode_pembayaran,'')='' THEN 'Dikonfirmasi manual' ELSE p.metode_pembayaran END
+    FROM booking b WHERE b.id_booking=p.id_booking AND p.jenis_pembayaran='dp' AND lower(p.status_pembayaran) IN ('menunggu','pending')
+      AND b.status_booking IN ${DP_CONFIRMED}`);
+  await pool.query(`INSERT INTO pembayaran(id_booking,jenis_pembayaran,metode_pembayaran,nominal,status_pembayaran,waktu_bayar)
+    SELECT b.id_booking,'dp','Dikonfirmasi manual',least(b.nominal_dp,b.total_harga),'dibayar',now() FROM booking b
+    WHERE b.nominal_dp>0 AND b.status_booking IN ${DP_CONFIRMED} AND NOT EXISTS (SELECT 1 FROM pembayaran p WHERE p.id_booking=b.id_booking)`);
+}
 // Nama layanan walk-in dibaca dari kolom transaksi.rincian_layanan (jsonb); alias tabel transaksi harus 't'.
 const WALKIN_SERVICES = "(SELECT string_agg(e->>'nama', ', ' ORDER BY e->>'nama') FROM jsonb_array_elements(t.rincian_layanan) e)";
-// Kode walk-in pendek seperti kode online (PS-4821): WI-4821. Dicek ke database; batas UNIQUE di kolom tetap jadi pengaman terakhir.
+// Kode walk-in pendek seperti kode online (BO-4821): WI-4821. Dicek ke database; batas UNIQUE di kolom tetap jadi pengaman terakhir.
 async function newWalkinCode(client){
   for(let attempt=0;attempt<20;attempt+=1){
     const code=`WI-${Math.floor(1000+Math.random()*9000)}`;
@@ -222,6 +235,7 @@ app.get('/api/internal/auth/me', requireDb, allInternal, asyncRoute(async (req, 
 
 // Role-aware dashboard data.
 app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req, res) => {
+  await reconcileDp();
   if (req.user.role === 'capster') {
     const { rows } = await pool.query(
       `WITH served AS (
@@ -354,6 +368,7 @@ app.get('/api/internal/dashboard/charts', requireDb, auth(['owner','capster']), 
 
 // Admin/Cashier manage the service and payment lifecycles independently.
 app.get('/api/internal/bookings', requireDb, adminOwner, asyncRoute(async (req, res) => {
+  await reconcileDp();
   const { rows } = await pool.query(`SELECT b.id_booking,b.kode_booking,b.tanggal_booking,b.jam_mulai,b.jam_selesai,b.status_booking,b.total_harga,b.nominal_dp,
       c.nama_customer,c.no_whatsapp,b.id_capster,cp.nama_capster,
       coalesce(last_service.status_layanan,'belum dimulai') AS status_layanan,
@@ -447,6 +462,7 @@ app.post('/api/internal/bookings/:id/reschedule', requireDb, adminOwner, asyncRo
   } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 }));
 app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRoute(async (req,res) => {
+  await reconcileDp();
   const id=Number(req.params.id),amount=Number(req.body?.amount),method=String(req.body?.paymentMethod||'').trim();
   if(!Number.isSafeInteger(id)||id<1||!Number.isFinite(amount)||amount<=0||!['Tunai','QRIS','Transfer Bank'].includes(method)) return fail(res,400,'Nominal dan metode pembayaran wajib valid.');
   const client=await pool.connect(); let notification=null;
@@ -488,6 +504,7 @@ app.get('/api/internal/transactions', requireDb, adminOwner, asyncRoute(async (r
   const { rows } = await pool.query(
     `SELECT t.id_transaksi,t.kode_transaksi,t.jenis_transaksi,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.status_layanan,t.metode_pembayaran,t.uang_diterima,t.kembalian,t.waktu_lunas,t.created_at,
             c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap AS kasir,notice.status_kirim AS status_notifikasi,
+            CASE WHEN t.total_dibayar>0 THEN jsonb_build_array(jsonb_build_object('id',t.id_transaksi,'jenis','pelunasan','metode',t.metode_pembayaran,'nominal',t.total_dibayar,'status',CASE WHEN t.status_transaksi='lunas' THEN 'lunas' ELSE 'dibayar' END,'waktu',coalesce(t.waktu_lunas,t.created_at))) ELSE '[]'::jsonb END AS pembayaran,
             ${WALKIN_SERVICES} AS layanan
        FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
        LEFT JOIN pengguna u ON u.id_pengguna=t.id_pengguna
@@ -497,15 +514,38 @@ app.get('/api/internal/transactions', requireDb, adminOwner, asyncRoute(async (r
       ORDER BY t.created_at DESC LIMIT 200`);
   res.json({ transactions: rows });
 }));
+const PAY_METHODS = ['Tunai', 'QRIS', 'Transfer Bank'];
+// Menandai transaksi walk-in lunas di dalam transaksi database milik pemanggil. Dipakai tombol "Konfirmasi lunas"
+// dan pilihan "bayar sekarang" saat walk-in dibuat, supaya aturannya (uang tunai cukup, invoice, WhatsApp) satu saja.
+async function settleWalkin(client, user, id, method, cashReceived) {
+  const {rows}=await client.query(`SELECT t.id_transaksi,t.kode_transaksi,t.id_customer,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.metode_pembayaran,
+      t.uang_diterima,c.nama_customer,c.no_whatsapp,cp.nama_capster FROM transaksi t JOIN customer c ON c.id_customer=t.id_customer
+      LEFT JOIN capster cp ON cp.id_capster=t.id_capster WHERE t.id_transaksi=$1 AND t.jenis_transaksi='walk-in' FOR UPDATE OF t`,[id]);
+  const trx=rows[0]; if(!trx) return {notFound:true};
+  if(money(trx.total_dibayar)>=money(trx.total_tagihan)) return {already:true};
+  if(method==='Tunai'&&cashReceived<money(trx.total_tagihan)) throw Object.assign(new Error(`Uang diterima harus minimal Rp${new Intl.NumberFormat('id-ID').format(money(trx.total_tagihan))} untuk menandai lunas.`),{status:400});
+  const serviceResult=await client.query(`SELECT ${WALKIN_SERVICES} AS layanan FROM transaksi t WHERE t.id_transaksi=$1`,[id]);
+  trx.layanan=serviceResult.rows[0]?.layanan||'';
+  const change=method==='Tunai'?cashReceived-money(trx.total_tagihan):0;
+  await client.query("UPDATE transaksi SET total_dibayar=total_tagihan,status_transaksi='lunas',metode_pembayaran=$2,uang_diterima=$3,kembalian=$4,waktu_lunas=now() WHERE id_transaksi=$1",[id,method,method==='Tunai'?cashReceived:0,change]);
+  const invoice=`INV-${trx.kode_transaksi}`;
+  await client.query('INSERT INTO invoice(id_transaksi,nomor_invoice,tanggal_terbit,total_tagihan) VALUES($1,$2,current_date,$3) ON CONFLICT(id_transaksi) DO UPDATE SET nomor_invoice=EXCLUDED.nomor_invoice,total_tagihan=EXCLUDED.total_tagihan',[id,invoice,trx.total_tagihan]);
+  const {rows:noticeRows}=await client.query("INSERT INTO notifikasi_whatsapp(id_transaksi,no_tujuan,jenis_pesan,status_kirim) VALUES($1,$2,'invoice','menunggu') RETURNING id_notifikasi",[id,trx.no_whatsapp]);
+  const notification={id:noticeRows[0].id_notifikasi,number:trx.no_whatsapp,message:invoiceMessage({invoice,code:trx.kode_transaksi,name:trx.nama_customer,service:trx.layanan,barber:trx.nama_capster,total:trx.total_tagihan,paid:trx.total_tagihan})};
+  await audit(user.id,'transaksi walk-in dilunasi','transaksi',id,client);
+  return {change,notification};
+}
 app.post('/api/internal/transactions/walk-in', requireDb, adminOwner, asyncRoute(async (req, res) => {
   const customerName = String(req.body?.customerName || '').trim();
   const whatsapp = String(req.body?.whatsapp || '').trim();
   const capsterId = Number(req.body?.capsterId);
   const serviceIds = Array.isArray(req.body?.serviceIds) ? [...new Set(req.body.serviceIds.map(Number).filter(Number.isInteger))] : [];
+  // payTiming: "sekarang" = langsung dibayar saat dicatat, "nanti" = dibayar setelah layanan (metode dipilih saat konfirmasi lunas).
+  const payNow = String(req.body?.payTiming || 'nanti') === 'sekarang';
   const method = String(req.body?.paymentMethod || '').trim();
   const cashReceived=method==='Tunai'?Number(req.body?.cashReceived||0):0;
-  if (!customerName || !/^\+?[0-9]{8,16}$/.test(whatsapp) || !Number.isInteger(capsterId) || !serviceIds.length || !['Tunai','QRIS','Transfer Bank'].includes(method) || !Number.isFinite(cashReceived)||cashReceived<0) return fail(res, 400, 'Nama, nomor WhatsApp, capster, layanan, dan metode pembayaran wajib valid.');
-  const client = await pool.connect();
+  if (!customerName || !/^\+?[0-9]{8,16}$/.test(whatsapp) || !Number.isInteger(capsterId) || !serviceIds.length || (payNow ? !PAY_METHODS.includes(method) : method !== '' && !PAY_METHODS.includes(method)) || !Number.isFinite(cashReceived)||cashReceived<0) return fail(res, 400, 'Nama, nomor WhatsApp, capster, layanan, dan metode pembayaran wajib valid.');
+  const client = await pool.connect(); let settled=null;
   try {
     await client.query('BEGIN');
     const phoneKey = normalizePhone(whatsapp) || whatsapp;
@@ -523,40 +563,51 @@ app.post('/api/internal/transactions/walk-in', requireDb, adminOwner, asyncRoute
     const trx = await client.query(
       `INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,uang_diterima,kembalian,created_at,rincian_layanan)
        VALUES($7,'walk-in',$1,$2,$3,$4,0,'belum','menunggu',$5,$6,greatest($6::numeric-$4::numeric,0::numeric),now(),$8::jsonb) RETURNING id_transaksi,kode_transaksi`,
-      [customer.rows[0].id_customer,capsterId,req.user.id,total,method,cashReceived,await newWalkinCode(client),JSON.stringify(services.rows.map((service)=>({id:Number(service.id_layanan),nama:service.nama_layanan,harga:money(service.harga)})))]);
+      [customer.rows[0].id_customer,capsterId,req.user.id,total,method||null,payNow?cashReceived:0,await newWalkinCode(client),JSON.stringify(services.rows.map((service)=>({id:Number(service.id_layanan),nama:service.nama_layanan,harga:money(service.harga)})))]);
     await client.query('INSERT INTO riwayat_layanan(id_transaksi,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,\'menunggu layanan\',now(),$3)',
       [trx.rows[0].id_transaksi,capsterId,`Walk-in ${trx.rows[0].kode_transaksi}`]);
     await audit(req.user.id,'transaksi walk-in dibuat','transaksi',trx.rows[0].id_transaksi,client);
+    if (payNow) settled = await settleWalkin(client, req.user, trx.rows[0].id_transaksi, method, cashReceived);
     await client.query('COMMIT');
-    res.status(201).json({ transaction: trx.rows[0], total, cash_received:cashReceived, change:Math.max(0,cashReceived-total), status_pembayaran:'belum' });
+    const whatsapp_status = settled?.notification ? await sendInvoiceWhatsApp({notificationId:settled.notification.id,number:settled.notification.number,message:settled.notification.message}) : null;
+    res.status(201).json({ transaction: trx.rows[0], total, cash_received:payNow?cashReceived:0, change:settled?.change||0, kembalian:settled?.change||0, status_pembayaran:payNow?'lunas':'belum', whatsapp:whatsapp_status });
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
 }));
 app.post('/api/internal/transactions/:id/pay', requireDb, adminOwner, asyncRoute(async (req,res) => {
   const id=Number(req.params.id),method=String(req.body?.paymentMethod||'').trim();
-  if(!Number.isSafeInteger(id)||id<1||!['Tunai','QRIS','Transfer Bank'].includes(method)) return fail(res,400,'Transaksi dan metode pembayaran tidak valid.');
+  if(!Number.isSafeInteger(id)||id<1||!PAY_METHODS.includes(method)) return fail(res,400,'Transaksi dan metode pembayaran tidak valid.');
   const cashReceived=method==='Tunai'?Number(req.body?.cashReceived):0;
   if(!Number.isFinite(cashReceived)||cashReceived<0) return fail(res,400,'Jumlah uang tunai tidak valid.');
-  const client=await pool.connect(); let notification=null;
+  const client=await pool.connect(); let result;
   try {
     await client.query('BEGIN');
-    const {rows}=await client.query(`SELECT t.id_transaksi,t.kode_transaksi,t.id_customer,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.metode_pembayaran,
-      t.uang_diterima,c.nama_customer,c.no_whatsapp,cp.nama_capster FROM transaksi t JOIN customer c ON c.id_customer=t.id_customer
-      LEFT JOIN capster cp ON cp.id_capster=t.id_capster WHERE t.id_transaksi=$1 AND t.jenis_transaksi='walk-in' FOR UPDATE OF t`,[id]);
-    const trx=rows[0]; if(!trx){await client.query('ROLLBACK');return fail(res,404,'Transaksi tidak ditemukan.');}
-    if(money(trx.total_dibayar)>=money(trx.total_tagihan)) {await client.query('ROLLBACK');return res.json({ok:true,status_pembayaran:'lunas',whatsapp:null});}
-    if(method==='Tunai'&&cashReceived<money(trx.total_tagihan)) throw Object.assign(new Error(`Uang diterima harus minimal Rp${new Intl.NumberFormat('id-ID').format(money(trx.total_tagihan))} untuk menandai lunas.`),{status:400});
-    const serviceResult=await client.query(`SELECT ${WALKIN_SERVICES} AS layanan FROM transaksi t WHERE t.id_transaksi=$1`,[id]);
-    trx.layanan=serviceResult.rows[0]?.layanan||'';
-    const change=method==='Tunai'?cashReceived-money(trx.total_tagihan):0;
-    await client.query("UPDATE transaksi SET total_dibayar=total_tagihan,status_transaksi='lunas',metode_pembayaran=$2,uang_diterima=$3,kembalian=$4,waktu_lunas=now() WHERE id_transaksi=$1",[id,method,method==='Tunai'?cashReceived:0,change]);
-    const invoice=`INV-${trx.kode_transaksi}`;
-    await client.query('INSERT INTO invoice(id_transaksi,nomor_invoice,tanggal_terbit,total_tagihan) VALUES($1,$2,current_date,$3) ON CONFLICT(id_transaksi) DO UPDATE SET nomor_invoice=EXCLUDED.nomor_invoice,total_tagihan=EXCLUDED.total_tagihan',[id,invoice,trx.total_tagihan]);
-    const {rows:noticeRows}=await client.query("INSERT INTO notifikasi_whatsapp(id_transaksi,no_tujuan,jenis_pesan,status_kirim) VALUES($1,$2,'invoice','menunggu') RETURNING id_notifikasi",[id,trx.no_whatsapp]);
-    notification={id:noticeRows[0].id_notifikasi,number:trx.no_whatsapp,message:invoiceMessage({invoice,code:trx.kode_transaksi,name:trx.nama_customer,service:trx.layanan,barber:trx.nama_capster,total:trx.total_tagihan,paid:trx.total_tagihan})};
-    await audit(req.user.id,'transaksi walk-in dilunasi','transaksi',id,client); await client.query('COMMIT');
-    const whatsapp=await sendInvoiceWhatsApp({notificationId:notification.id,number:notification.number,message:notification.message});
-    res.json({ok:true,status_pembayaran:'lunas',kembalian:change,whatsapp});
+    result=await settleWalkin(client,req.user,id,method,cashReceived);
+    if(result.notFound){await client.query('ROLLBACK');return fail(res,404,'Transaksi tidak ditemukan.');}
+    if(result.already){await client.query('ROLLBACK');return res.json({ok:true,status_pembayaran:'lunas',whatsapp:null});}
+    await client.query('COMMIT');
+  } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  const whatsapp=await sendInvoiceWhatsApp({notificationId:result.notification.id,number:result.notification.number,message:result.notification.message});
+  res.json({ok:true,status_pembayaran:'lunas',kembalian:result.change,whatsapp});
+}));
+// Admin/Kasir mengubah status layanan walk-in, sama seperti booking online (hanya maju: belum mulai > sedang dilayani > selesai).
+app.patch('/api/internal/transactions/:id/service-status', requireDb, adminOwner, asyncRoute(async (req,res) => {
+  const id=Number(req.params.id),status=String(req.body?.status||'');
+  const target={'belum dimulai':'menunggu','layanan dimulai':'sedang_dilayani','layanan selesai':'selesai'}[status];
+  if(!Number.isSafeInteger(id)||id<1||!target) return fail(res,400,'Status layanan tidak valid.');
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const {rows}=await client.query("SELECT id_transaksi,id_capster,status_layanan FROM transaksi WHERE id_transaksi=$1 AND jenis_transaksi='walk-in' FOR UPDATE",[id]);
+    if(!rows[0]){await client.query('ROLLBACK');return fail(res,404,'Transaksi walk-in tidak ditemukan.');}
+    const order=['menunggu','sedang_dilayani','selesai'],prev=rows[0].status_layanan;
+    if(prev===target){await client.query('ROLLBACK');return res.json({ok:true,status_layanan:status});}
+    if(order.indexOf(target)<order.indexOf(prev)) throw Object.assign(new Error('Status layanan yang sudah berjalan tidak dapat dikembalikan.'),{status:409});
+    if(target==='selesai'&&prev!=='sedang_dilayani') throw Object.assign(new Error('Layanan harus dimulai sebelum diselesaikan.'),{status:409});
+    await client.query('UPDATE transaksi SET status_layanan=$2 WHERE id_transaksi=$1',[id,target]);
+    await client.query('INSERT INTO riwayat_layanan(id_transaksi,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,$3,now(),$4)',[id,rows[0].id_capster,status,'Diubah oleh admin/kasir']);
+    await audit(req.user.id,`status layanan walk-in menjadi ${status}`,'transaksi',id,client);
+    await client.query('COMMIT'); res.json({ok:true,status_layanan:status});
   } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 }));
 app.post('/api/internal/invoices/:source/:id/whatsapp', requireDb, adminOwner, asyncRoute(async (req,res) => {
@@ -626,7 +677,8 @@ app.delete('/api/internal/services/:id', requireDb, ownerOnly, asyncRoute(async 
 const customerCategory = (visits) => visits >= 10 ? 'Loyal' : visits >= 3 ? 'Langganan' : 'Baru';
 const CUSTOMER_STATS = `SELECT c.id_customer,c.nama_customer,c.no_whatsapp,c.created_at,
     (SELECT count(*) FROM booking b WHERE b.id_customer=c.id_customer)::int AS jumlah_booking,
-    (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer)::int AS jumlah_transaksi,
+    (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer AND t.jenis_transaksi='walk-in')::int AS jumlah_walkin,
+    ((SELECT count(*) FROM booking b WHERE b.id_customer=c.id_customer) + (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer AND t.jenis_transaksi='walk-in'))::int AS jumlah_transaksi,
     ((SELECT count(*) FROM booking b WHERE b.id_customer=c.id_customer AND EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai'))
      + (SELECT count(*) FROM transaksi t WHERE t.id_customer=c.id_customer AND t.jenis_transaksi='walk-in' AND t.status_layanan='selesai'))::int AS kunjungan_selesai
   FROM customer c`;
@@ -641,6 +693,31 @@ app.get('/api/internal/customers/lookup', requireDb, adminOwner, asyncRoute(asyn
   if (!key) return res.json({ customer: null });
   const { rows } = await pool.query('SELECT id_customer,nama_customer FROM customer WHERE no_whatsapp=ANY($1::text[]) ORDER BY id_customer LIMIT 1', [[key, raw, `0${key.slice(2)}`, `+${key}`]]);
   res.json({ customer: rows[0] ? { id: rows[0].id_customer, name: rows[0].nama_customer } : null });
+}));
+
+// Riwayat transaksi satu pelanggan (booking online + walk-in, terbaru dulu), 10 per halaman.
+const HISTORY_PAGE_SIZE = 10;
+app.get('/api/internal/customers/:id/history', requireDb, adminOwner, asyncRoute(async (req, res) => {
+  const id=Number(req.params.id),page=Math.max(1,Math.floor(Number(req.query.page))||1);
+  if(!Number.isSafeInteger(id)||id<1) return fail(res,400,'Pelanggan tidak valid.');
+  const union=`SELECT 'online' AS jenis,b.kode_booking AS kode,b.tanggal_booking::text AS tanggal,to_char(b.jam_mulai,'HH24:MI') AS jam,(b.tanggal_booking+b.jam_mulai) AS waktu,
+      coalesce((SELECT string_agg(l.nama_layanan,', ' ORDER BY l.nama_layanan) FROM booking_layanan bl JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE bl.id_booking=b.id_booking),'') AS layanan,
+      cp.nama_capster,b.total_harga::numeric AS total,
+      coalesce((SELECT sum(p.nominal) FROM pembayaran p WHERE p.id_booking=b.id_booking AND lower(p.status_pembayaran) IN ('success','verified','terverifikasi','berhasil','dibayar','paid','lunas')),0)::numeric AS dibayar,
+      b.status_booking AS status,coalesce((SELECT rl.status_layanan FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking ORDER BY rl.waktu_status DESC,rl.id_riwayat DESC LIMIT 1),'belum dimulai') AS status_layanan
+    FROM booking b LEFT JOIN capster cp ON cp.id_capster=b.id_capster WHERE b.id_customer=$1
+    UNION ALL
+    SELECT 'walk-in',t.kode_transaksi,(t.created_at AT TIME ZONE 'Asia/Jakarta')::date::text,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI'),(t.created_at AT TIME ZONE 'Asia/Jakarta'),
+      coalesce(${WALKIN_SERVICES},''),cp.nama_capster,t.total_tagihan::numeric,t.total_dibayar::numeric,
+      CASE WHEN t.status_transaksi='lunas' THEN 'lunas' ELSE 'belum lunas' END,
+      CASE t.status_layanan WHEN 'sedang_dilayani' THEN 'layanan dimulai' WHEN 'selesai' THEN 'layanan selesai' ELSE 'belum dimulai' END
+    FROM transaksi t LEFT JOIN capster cp ON cp.id_capster=t.id_capster WHERE t.id_customer=$1 AND t.jenis_transaksi='walk-in'`;
+  const [{rows:count},{rows}]=await Promise.all([
+    pool.query(`SELECT count(*)::int AS n FROM (${union}) x`,[id]),
+    pool.query(`SELECT * FROM (${union}) x ORDER BY waktu DESC,kode DESC LIMIT ${HISTORY_PAGE_SIZE} OFFSET $2`,[id,(page-1)*HISTORY_PAGE_SIZE]),
+  ]);
+  const total=count[0].n;
+  res.json({ history:rows, page, pageSize:HISTORY_PAGE_SIZE, total, hasNext:page*HISTORY_PAGE_SIZE<total });
 }));
 
 // Capster workspace.
@@ -706,7 +783,7 @@ app.patch('/api/internal/capster/bookings/:id/status', requireDb, capsterOnly, a
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { rows } = await client.query(`SELECT b.id_booking,b.status_booking,b.tanggal_booking,b.tipe_booking,b.nominal_dp,
+    const { rows } = await client.query(`SELECT b.id_booking,b.status_booking,b.tanggal_booking,b.jam_mulai,b.tipe_booking,b.nominal_dp,
       (SELECT rl.status_layanan FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking ORDER BY rl.waktu_status DESC LIMIT 1) AS latest_service_status
       FROM booking b WHERE b.id_booking=$1 AND b.id_capster=$2 FOR UPDATE`, [id,req.user.capsterId]);
     if (!rows[0]) { await client.query('ROLLBACK'); return fail(res, 404, 'Booking tidak ditemukan.'); }
@@ -715,6 +792,7 @@ app.patch('/api/internal/capster/bookings/:id/status', requireDb, capsterOnly, a
       if (!activeStatuses.includes(rows[0].status_booking)) throw Object.assign(new Error('Hanya booking terkonfirmasi yang dapat ditandai tidak hadir.'), { status: 409 });
       if (['layanan dimulai','layanan selesai'].includes(rows[0].latest_service_status)) throw Object.assign(new Error('Booking dengan layanan yang sudah dimulai tidak dapat ditandai tidak hadir.'),{status:409});
       if (dbDay(rows[0].tanggal_booking)!==new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())) throw Object.assign(new Error('Booking hanya dapat ditandai tidak hadir pada tanggal jadwalnya.'), { status: 409 });
+      if (String(rows[0].jam_mulai).slice(0,5) > new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jakarta',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date())) throw Object.assign(new Error('Booking baru bisa ditandai terlambat setelah jam mulainya lewat.'),{status:409});
       await client.query("UPDATE booking SET status_booking='customer terlambat' WHERE id_booking=$1", [id]);
       await client.query("INSERT INTO riwayat_layanan(id_booking,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,'customer terlambat',now(),'Pelanggan terlambat; booking menunggu reschedule admin.')",[id,req.user.capsterId]);
       await audit(req.user.id,'customer terlambat - booking menunggu reschedule','booking',id,client);
@@ -881,6 +959,7 @@ app.delete('/api/internal/gallery/:id', requireDb, ownerOnly, asyncRoute(async (
   const id=Number(req.params.id); const result = await pool.query('DELETE FROM galeri WHERE id_galeri=$1',[id]); if (!result.rowCount) return fail(res,404,'Item galeri tidak ditemukan.'); await audit(req.user.id,'item galeri dihapus','galeri',id); res.json({ ok:true });
 }));
 app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, res) => {
+  await reconcileDp();
   const granularity=String(req.query.granularity||'custom');
   const range=reportBounds(granularity,String(req.query.anchor||jakartaTodayString()),String(req.query.start||''),String(req.query.end||''));
   if(!range) return fail(res,400,'Filter periode tidak valid.');

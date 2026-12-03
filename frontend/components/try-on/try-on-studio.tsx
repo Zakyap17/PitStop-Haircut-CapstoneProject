@@ -87,7 +87,8 @@ export function TryOnStudio() {
     api
       .getTryOnStatus()
       .then((status) => active && setAiStatus(status))
-      .catch(() => active && setAiStatus({ enabled: false, canGenerate: false }))
+      // Gagal memeriksa status (jaringan, backend belum siap) bukan berarti AI mati: tombol tetap bisa dicoba dan kegagalannya dijelaskan saat dipakai.
+      .catch(() => active && setAiStatus(null))
     return () => {
       active = false
     }
@@ -249,8 +250,15 @@ export function TryOnStudio() {
           <ImagePlus className="size-4" aria-hidden="true" />
           Unggah foto
         </button>
-        {photoUrl && aiEnabled && !analysis && (
-          <button type="button" onClick={analyze} disabled={analyzing} className={cn(actionButton, primaryButton)}>
+        {/* Selalu tampil supaya pengguna tahu fitur ini ada; nonaktif sampai ada foto, atau kalau AI memang belum diaktifkan di server. */}
+        {!analysis && (
+          <button
+            type="button"
+            onClick={analyze}
+            disabled={!photoUrl || analyzing || aiEnabled === false}
+            aria-describedby="analyze-hint"
+            className={cn(actionButton, primaryButton)}
+          >
             <ScanFace className="size-4" aria-hidden="true" />
             {analyzing ? 'Menganalisa…' : 'Analisa wajahku dengan AI'}
           </button>
@@ -276,7 +284,11 @@ export function TryOnStudio() {
         <input ref={fileInputRef} type="file" accept="image/*" onChange={handleUpload} className="sr-only" tabIndex={-1} aria-label="Unggah foto wajah" />
       </div>
 
-      {aiEnabled === false && <p className="text-xs leading-relaxed text-muted-foreground">Analisa wajah dengan AI belum diaktifkan.</p>}
+      {!analysis && (
+        <p id="analyze-hint" className="text-xs leading-relaxed text-muted-foreground">
+          {aiEnabled === false ? 'Analisa wajah dengan AI belum diaktifkan.' : !photoUrl ? 'Nyalakan kamera atau unggah foto wajah dulu, lalu tekan Analisa.' : ''}
+        </p>
+      )}
 
       {haircut && (
         <div className="flex flex-col gap-3 rounded-2xl border border-border-strong bg-card p-4 sm:flex-row sm:items-center sm:justify-between">

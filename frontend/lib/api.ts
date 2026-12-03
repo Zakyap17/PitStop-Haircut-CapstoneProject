@@ -66,6 +66,9 @@ export const api = {
   requestOtp: (input: { phone: string; customerName?: string; purpose?: 'booking' | 'history' }) =>
     request<{ to: string; expiresInSeconds: number; resendAfterSeconds: number }>('POST', '/api/otp/request', input),
 
+  /** Nama untuk nomor yang pernah bertransaksi (null kalau belum pernah). Dibatasi ketat per alamat IP di server. */
+  getCustomerName: (phone: string) => request<{ name: string | null }>('POST', '/api/customer-name', { phone }),
+
   /** Riwayat booking milik satu nomor WhatsApp, dibuka dengan kode OTP (sekali pakai). */
   getHistory: (phone: string, otpCode: string) => request<History>('POST', '/api/history', { phone, otpCode }),
 

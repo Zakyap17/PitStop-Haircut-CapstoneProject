@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { internalApi } from '@/lib/internal-api'
+import { btn } from '@/components/internal/button-styles'
 
 type Item = Record<string, any>
 type Capster = { id_capster: number; nama_capster: string; status_aktif: boolean; tersedia: boolean; akun_aktif?: boolean; akun_terdaftar?: boolean }
@@ -25,10 +26,10 @@ type Order = {
 }
 
 const input = 'w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm'
-const button = 'rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white disabled:opacity-50'
-const link = 'text-xs font-semibold text-primary underline'
+const button = btn.primary
 const methods = ['Tunai', 'QRIS', 'Transfer Bank']
 const serviceOptions = ['belum dimulai', 'layanan dimulai', 'layanan selesai', 'dibatalkan', 'customer terlambat']
+const walkinServiceOptions = ['belum dimulai', 'layanan dimulai', 'layanan selesai']
 const PAID_STATUSES = ['success', 'verified', 'terverifikasi', 'berhasil', 'dibayar', 'paid', 'lunas']
 const WALKIN_STATUS: Record<string, string> = { menunggu: 'belum dimulai', sedang_dilayani: 'layanan dimulai', selesai: 'layanan selesai' }
 const SERVICE_LABEL: Record<string, string> = {
@@ -113,11 +114,13 @@ export function AdminOrdersPage() {
   const autoName = useRef('')
   const [capsterId, setCapsterId] = useState('')
   const [serviceIds, setServiceIds] = useState<number[]>([])
+  const [payTiming, setPayTiming] = useState<'nanti' | 'sekarang'>('nanti')
   const [method, setMethod] = useState('Tunai')
   const [cashReceived, setCashReceived] = useState('')
 
   // dialog
   const [serviceDialog, setServiceDialog] = useState<Item | null>(null)
+  const [historyDialog, setHistoryDialog] = useState<Item | null>(null)
   const [serviceStatus, setServiceStatus] = useState('')
   const [paymentDialog, setPaymentDialog] = useState<Item | null>(null)
   const [payAmount, setPayAmount] = useState('')
@@ -221,12 +224,15 @@ export function AdminOrdersPage() {
     event.preventDefault()
     void run(async () => {
       setNotice('')
-      const r = await internalApi<{ transaction: { kode_transaksi: string } }>('/api/internal/transactions/walk-in', {
+      const payNow = payTiming === 'sekarang'
+      const r = await internalApi<{ transaction: { kode_transaksi: string }; whatsapp?: string | null; kembalian?: number }>('/api/internal/transactions/walk-in', {
         method: 'POST',
-        body: JSON.stringify({ customerName, whatsapp, capsterId: Number(capsterId), serviceIds, paymentMethod: method, cashReceived: method === 'Tunai' ? Number(cashReceived || 0) : 0 }),
+        body: JSON.stringify({ customerName, whatsapp, capsterId: Number(capsterId), serviceIds, payTiming, paymentMethod: payNow ? method : '', cashReceived: payNow && method === 'Tunai' ? Number(cashReceived || 0) : 0 }),
       })
-      setNotice(`Transaksi ${r.transaction.kode_transaksi} tersimpan dengan status Belum. Konfirmasi pembayaran lewat tombol "Konfirmasi lunas" setelah uang diterima.`)
-      setCustomerName(''); setWhatsapp(''); setKnownCustomer(''); autoName.current = ''; setServiceIds([]); setCashReceived(''); setShowForm(false)
+      setNotice(payNow
+        ? `Transaksi ${r.transaction.kode_transaksi} tersimpan dan lunas.${whatsappNote(r.whatsapp)}${r.kembalian ? ` Kembalian ${money(r.kembalian)}.` : ''}`
+        : `Transaksi ${r.transaction.kode_transaksi} tersimpan, bayar setelah layanan. Tekan "Konfirmasi lunas" saat uang diterima.`)
+      setCustomerName(''); setWhatsapp(''); setKnownCustomer(''); autoName.current = ''; setServiceIds([]); setCashReceived(''); setPayTiming('nanti'); setShowForm(false)
       await refresh()
     }, 'Transaksi gagal disimpan.')
   }
@@ -234,7 +240,8 @@ export function AdminOrdersPage() {
   const saveServiceStatus = () => {
     if (!serviceDialog || !serviceStatus) return
     void run(async () => {
-      await internalApi(`/api/internal/bookings/${serviceDialog.id_booking}/service-status`, { method: 'PATCH', body: JSON.stringify({ status: serviceStatus }) })
+      const path = serviceDialog.id_transaksi ? `transactions/${serviceDialog.id_transaksi}` : `bookings/${serviceDialog.id_booking}`
+      await internalApi(`/api/internal/${path}/service-status`, { method: 'PATCH', body: JSON.stringify({ status: serviceStatus }) })
       setNotice(serviceStatus === 'dibatalkan' ? 'Booking dibatalkan. DP yang telah dibayar hangus.' : 'Status layanan berhasil diperbarui.')
       setServiceDialog(null)
       await refresh()
@@ -328,10 +335,23 @@ export function AdminOrdersPage() {
             </select>
             {!availableCapsters.length && <span className="text-xs text-amber-700">Tidak ada capster yang tersedia.</span>}
           </label>
-          <label className="grid gap-1 text-sm">Metode pembayaran
-            <select value={method} onChange={(e) => setMethod(e.target.value)} className={input}>{methods.map((m) => <option key={m}>{m}</option>)}</select>
-          </label>
-          {method === 'Tunai' && (
+          <fieldset className="grid gap-2 text-sm sm:col-span-2">
+            <legend className="mb-1 font-medium">Waktu pembayaran</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {([['nanti', 'Bayar setelah layanan', 'Dicatat belum lunas. Konfirmasi lunas saat layanan selesai.'], ['sekarang', 'Bayar sekarang', 'Langsung lunas dan invoice dikirim ke WhatsApp.']] as const).map(([value, label, hint]) => (
+                <label key={value} className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${payTiming === value ? 'border-primary bg-soft/60' : 'border-border'}`}>
+                  <input type="radio" name="payTiming" value={value} checked={payTiming === value} onChange={() => setPayTiming(value)} className="mt-1" />
+                  <span><span className="font-medium">{label}</span><br /><span className="text-xs text-muted-foreground">{hint}</span></span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {payTiming === 'sekarang' && (
+            <label className="grid gap-1 text-sm">Metode pembayaran
+              <select value={method} onChange={(e) => setMethod(e.target.value)} className={input}>{methods.map((m) => <option key={m}>{m}</option>)}</select>
+            </label>
+          )}
+          {payTiming === 'sekarang' && method === 'Tunai' && (
             <label className="grid gap-1 text-sm">Uang diterima
               <input type="number" min="0" step="1" value={cashReceived} onChange={(e) => setCashReceived(e.target.value)} placeholder="Masukkan nominal uang" className={input} />
               <span className="text-xs text-muted-foreground">Tagihan {money(total)} | Kembalian {money(cashChange)}</span>
@@ -353,7 +373,7 @@ export function AdminOrdersPage() {
           </fieldset>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 sm:col-span-2">
             <strong>Total tagihan: {money(total)}</strong>
-            <button disabled={busy || !serviceIds.length || !capsterId || !availableCapsters.some((c) => String(c.id_capster) === capsterId)} className={button}>Simpan sebagai belum</button>
+            <button disabled={busy || !serviceIds.length || !capsterId || !availableCapsters.some((c) => String(c.id_capster) === capsterId) || (payTiming === 'sekarang' && method === 'Tunai' && Number(cashReceived || 0) < total)} className={button}>{payTiming === 'sekarang' ? 'Simpan dan tandai lunas' : 'Simpan, bayar setelah layanan'}</button>
           </div>
         </form>
       )}
@@ -400,26 +420,29 @@ export function AdminOrdersPage() {
                       <td className="px-4 py-3">{order.services || '—'}<br /><span className="text-xs text-muted-foreground">{order.capster || 'Belum ditugaskan'}</span></td>
                       <td className="px-4 py-3">
                         {SERVICE_LABEL[order.serviceStatus] || order.serviceStatus}
-                        {order.kind === 'online' && (
-                          <>
-                            <br />
-                            <button onClick={() => { setServiceDialog(b); setServiceStatus(b.status_layanan || 'belum dimulai'); setError('') }} className={`mt-1 ${link}`}>Ubah status</button>
-                            {order.serviceStatus === 'customer terlambat' && <button onClick={() => openReschedule(b)} className={`ml-3 ${link}`}>Atur jadwal baru</button>}
-                          </>
+                        {!cancelled && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <button onClick={() => { setServiceDialog(b); setServiceStatus(order.serviceStatus); setError('') }} className={btn.outline}>Ubah status</button>
+                            {order.kind === 'online' && order.serviceStatus === 'customer terlambat' && <button onClick={() => openReschedule(b)} className={btn.outline}>Atur jadwal baru</button>}
+                          </div>
                         )}
                       </td>
                       <td className="min-w-[200px] px-4 py-3">
                         {order.settled ? 'Lunas' : dp?.paid ? 'DP dibayar' : cancelled ? 'Dibatalkan' : 'Belum lunas'}
                         <br /><span className="text-xs text-muted-foreground">{money(order.paid)} / {money(order.total)}</span>
+                        {dp?.paid && !order.settled && !cancelled && <><br /><span className="text-xs text-muted-foreground">Sisa {money(Math.max(0, order.total - order.paid))}</span></>}
                         {dp && <><br /><span className={`text-xs ${dp.paid ? 'text-green-700' : 'text-amber-700'}`}>DP {money(dp.nominal)}: {dp.paid ? 'sudah dibayar' : cancelled ? 'hangus / tidak dibayar' : 'menunggu'}</span></>}
                         {cancelled && dp?.paid && <><br /><span className="text-xs text-red-700">DP hangus</span></>}
-                        <br />
-                        {order.settled && (order.raw.status_notifikasi === 'terkirim' ? <span className="text-xs text-green-700">Invoice WA terkirim</span> : <button disabled={busy} onClick={() => retryInvoice(order)} className={`mt-1 ${link}`}>Kirim invoice WA</button>)}
-                        {order.kind === 'online' && (order.settled || cancelled) && <><br /><button onClick={() => openBookingPayment(b)} className={`mt-1 ${link}`}>Lihat riwayat pembayaran</button></>}
-                        {!order.settled && !cancelled && (order.kind === 'online'
-                          ? <button onClick={() => openBookingPayment(b)} className={`mt-1 ${link}`}>Catat / lihat pembayaran</button>
-                          : <button onClick={() => openWalkinPay(b)} className={`mt-1 ${button}`}>Konfirmasi lunas</button>)}
-                        
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {order.kind === 'online'
+                            ? <button onClick={() => openBookingPayment(b)} className={!order.settled && !cancelled ? btn.action : btn.outline}>{!order.settled && !cancelled ? 'Catat pembayaran' : 'Riwayat pembayaran'}</button>
+                            : <>
+                                <button onClick={() => setHistoryDialog(b)} className={btn.outline}>Riwayat pembayaran</button>
+                                {!order.settled && <button onClick={() => openWalkinPay(b)} className={btn.action}>Konfirmasi lunas</button>}
+                              </>}
+                          {order.settled && order.raw.status_notifikasi !== 'terkirim' && <button disabled={busy} onClick={() => retryInvoice(order)} className={btn.outline}>Kirim invoice WA</button>}
+                        </div>
+                        {order.settled && order.raw.status_notifikasi === 'terkirim' && <span className="mt-1 block text-xs text-green-700">Invoice WA terkirim</span>}
                       </td>
                     </tr>
                   )
@@ -433,10 +456,11 @@ export function AdminOrdersPage() {
       {serviceDialog && (
         <div className="fixed inset-0 z-[90] grid place-items-center bg-black/50 p-4">
           <section role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl bg-background p-5 shadow-xl">
-            <h2 className="text-lg font-semibold">Status layanan | {serviceDialog.kode_booking}</h2>
+            <h2 className="text-lg font-semibold">Status layanan | {serviceDialog.kode_booking || serviceDialog.kode_transaksi}</h2>
             <label className="grid gap-1 text-sm">Pilih status
-              <select value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} className={input}>{serviceOptions.map((s) => <option value={s} key={s}>{SERVICE_LABEL[s]}</option>)}</select>
+              <select value={serviceStatus} onChange={(e) => setServiceStatus(e.target.value)} className={input}>{(serviceDialog.id_transaksi ? walkinServiceOptions : serviceOptions).map((s) => <option value={s} key={s}>{SERVICE_LABEL[s]}</option>)}</select>
             </label>
+            {serviceDialog.id_transaksi && <p className="text-xs text-muted-foreground">Status walk-in hanya bisa maju: belum mulai, sedang dilayani, lalu selesai.</p>}
             {serviceStatus === 'dibatalkan' && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Pembatalan membuat DP hangus dan slot jadwal dibuka kembali.</p>}
             {serviceStatus === 'customer terlambat' && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Slot lama akan dibuka. Setelah disimpan, gunakan &quot;Atur jadwal baru&quot; untuk memilih tanggal, capster, dan jam yang kosong.</p>}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -481,6 +505,31 @@ export function AdminOrdersPage() {
               {paymentDialog.status_pembayaran !== 'lunas' && paymentDialog.status_booking !== 'dibatalkan' && (
                 <button disabled={busy || !payAmount || Number(payAmount) <= 0} onClick={saveBookingPayment} className={button}>Catat pembayaran</button>
               )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {historyDialog && (
+        <div className="fixed inset-0 z-[90] grid place-items-center bg-black/50 p-4">
+          <section role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-2xl bg-background p-5 shadow-xl">
+            <h2 className="text-lg font-semibold">Pembayaran | {historyDialog.kode_transaksi}</h2>
+            <p className="text-sm">Status saat ini: <strong>{historyDialog.status_transaksi === 'lunas' ? 'Lunas' : 'Belum lunas'}</strong><br />Tagihan {money(historyDialog.total_tagihan)}{historyDialog.status_transaksi !== 'lunas' && ' | dibayar setelah layanan'}</p>
+            <div className="rounded-lg bg-muted/40 p-3">
+              <p className="mb-2 text-sm font-medium">Riwayat pembayaran</p>
+              {historyDialog.pembayaran?.length
+                ? historyDialog.pembayaran.map((p: Item) => (
+                    <p key={p.id} className="flex justify-between gap-2 text-xs">
+                      <span>{p.jenis} · {p.metode || 'Metode belum dipilih'} · {p.status} · {p.waktu ? dateTime(p.waktu) : 'Belum ada waktu'}</span>
+                      <strong>{money(p.nominal)}</strong>
+                    </p>
+                  ))
+                : <p className="text-xs text-muted-foreground">Belum ada pembayaran tercatat. Transaksi walk-in dibayar sekali saat dikonfirmasi lunas.</p>}
+              {Number(historyDialog.kembalian) > 0 && <p className="mt-2 text-xs text-muted-foreground">Uang diterima {money(historyDialog.uang_diterima)} · kembalian {money(historyDialog.kembalian)}</p>}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setHistoryDialog(null)} className="rounded-lg border border-border px-3 py-2 text-sm">Tutup</button>
+              {historyDialog.status_transaksi !== 'lunas' && <button onClick={() => { const t = historyDialog; setHistoryDialog(null); openWalkinPay(t) }} className={button}>Konfirmasi lunas</button>}
             </div>
           </section>
         </div>

@@ -21,14 +21,19 @@ const { loadSettings } = require('./settings')
 const MAX_CODE_ATTEMPTS = 5
 const SLOT_ERRORS = ['slot_taken', 'slot_unavailable', 'date_out_of_range', 'invalid_time']
 
-/** "ps4821", " PS 4821 " dan "4821" semuanya menjadi "PS-4821" (sama dengan yang dilakukan frontend). */
-function normalizeCode(input) {
+/**
+ * Kode booking online berawalan BO (BO-4821). Booking lama berawalan PS (PS-4821) tetap bisa dicari.
+ * "bo4821", " BO 4821 " dan "ps4821" diseragamkan; "4821" saja dicari di kedua awalan.
+ */
+function codeCandidates(input) {
   const compact = String(input ?? '').trim().toUpperCase().replace(/\s+/g, '')
-  const match = compact.match(/^(?:PS-?)?(\d{4})$/)
-  return match ? `PS-${match[1]}` : compact
+  const match = compact.match(/^(?:(BO|PS)-?)?(\d{4})$/)
+  if (!match) return [compact]
+  return match[1] ? [`${match[1]}-${match[2]}`] : [`BO-${match[2]}`, `PS-${match[2]}`]
 }
+const normalizeCode = (input) => codeCandidates(input)[0]
 
-const generateCode = () => `PS-${Math.floor(1000 + Math.random() * 9000)}`
+const generateCode = () => `BO-${Math.floor(1000 + Math.random() * 9000)}`
 
 function isUniqueViolation(error, constraint) {
   return error && error.code === '23505' && (!constraint || String(error.constraint ?? '').includes(constraint))
@@ -81,8 +86,8 @@ async function findOwnedBooking(client, { code, phone }, { forUpdate = false } =
   const notFoundError = notFound('Booking tidak ditemukan. Periksa kode dan nomor WhatsAppnya.')
   if (!normalized) throw notFoundError
   const { rows } = await client.query(
-    `${SELECT_BOOKING} WHERE b.kode_booking = $1 AND cu.no_whatsapp = $2 ${forUpdate ? 'FOR UPDATE OF b' : ''}`,
-    [normalizeCode(code), normalized],
+    `${SELECT_BOOKING} WHERE b.kode_booking = ANY($1::text[]) AND cu.no_whatsapp = $2 ${forUpdate ? 'FOR UPDATE OF b' : ''}`,
+    [codeCandidates(code), normalized],
   )
   if (rows.length === 0) throw notFoundError
   return rows[0]
@@ -299,4 +304,4 @@ async function cancelBooking({ db, clock, webUrl }, { code, phone }) {
   })
 }
 
-module.exports = { normalizeCode, findOwnedBooking, createBooking, lookupBooking, rescheduleBooking, cancelBooking, SLOT_ERRORS }
+module.exports = { normalizeCode, codeCandidates, findOwnedBooking, createBooking, lookupBooking, rescheduleBooking, cancelBooking, SLOT_ERRORS }
