@@ -17,12 +17,13 @@ const SELECT_BOOKING = `
          to_char(b.tanggal_booking, 'YYYY-MM-DD') || ' ' || to_char(b.jam_mulai, 'HH24:MI') AS starts_text,
          (extract(epoch FROM (b.jam_selesai - b.jam_mulai)) / 60)::int AS duration,
          round(b.total_harga)::int AS total, round(b.nominal_dp)::int AS dp_nominal,
+         b.id_cabang::int AS id_cabang, (SELECT nama_cabang FROM cabang WHERE id_cabang = b.id_cabang) AS cabang_nama,
          b.created_at, b.alasan_batal, b.jumlah_ubah_jadwal AS reschedule_count, b.gaya_try_on,
          cu.id_customer::int AS customer_id, cu.nama_customer, cu.no_whatsapp,
          l.slug AS service_slug, l.nama_layanan, l.durasi_menit AS service_minutes,
          (SELECT p.status_pembayaran FROM pembayaran p WHERE p.id_booking = b.id_booking AND p.jenis_pembayaran = 'dp'
            ORDER BY p.id_pembayaran DESC LIMIT 1) AS dp_status,
-         (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_booking = b.id_booking
+         (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_booking = b.id_booking AND n.jenis_pesan <> 'notifikasi_admin'
            ORDER BY n.id_notifikasi DESC LIMIT 1) AS wa_status
     FROM booking b
     JOIN customer cu ON cu.id_customer = b.id_customer
@@ -48,6 +49,9 @@ function toDto(row, settings) {
     price: row.total,
     barberId: row.capster_slug ?? String(row.capster_id),
     barberName: row.nama_capster,
+    // Cabang tempat booking ini dilayani (nama), supaya e-tiket menunjukkan ke mana customer harus datang.
+    branchName: row.cabang_nama ?? null,
+    branchId: row.id_cabang ?? null,
     date: row.date,
     time: row.time,
     customerName: row.nama_customer,

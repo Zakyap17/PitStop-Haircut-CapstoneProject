@@ -1,9 +1,11 @@
 const { badRequest, conflict, notFound } = require('../lib/errors')
 const { maskPhone, normalizePhone } = require('../lib/phone')
 const { toMinutes, toTime } = require('../lib/time')
+const { notifyAdmins, whenText } = require('../notifications/admin')
 const { enqueueMessage, expireInTx } = require('../notifications/outbox')
 const {
   assertBookableDate,
+  assertBranch,
   fitsShopHours,
   isCapsterFree,
   loadCapsterBySlug,
@@ -110,6 +112,7 @@ async function createBooking({ db, clock, webUrl, otpRequired }, input) {
   const slotTimes = await loadSlotTimes(db)
   const reserved = reserveMinutes(service.duration, slotLengthMinutes(slotTimes))
   const wantsAny = !input.barberId || input.barberId === 'any'
+  const branchId = await assertBranch(db, input.branchId)
 
   for (let attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
     try {
@@ -145,9 +148,10 @@ async function createBooking({ db, clock, webUrl, otpRequired }, input) {
             [input.date],
           )
           const counts = Object.fromEntries(load.rows.map((row) => [row.id, row.n]))
-          candidates = (await loadCapsters(tx)).sort((a, b) => (counts[a.id] ?? 0) - (counts[b.id] ?? 0) || a.id - b.id)
+          candidates = (await loadCapsters(tx, branchId)).sort((a, b) => (counts[a.id] ?? 0) - (counts[b.id] ?? 0) || a.id - b.id)
         } else {
           candidates = [await loadCapsterBySlug(tx, input.barberId)]
+          if (branchId && candidates[0].branch_id !== branchId) throw conflict('barber_other_branch', `Kapster ${candidates[0].name} bertugas di cabang lain. Pilih kapster dari cabang ini.`)
         }
 
         let chosen = null
@@ -169,14 +173,15 @@ async function createBooking({ db, clock, webUrl, otpRequired }, input) {
         const startsText = `${input.date} ${toTime(startMinutes)}`
         const inserted = await tx.query(
           `INSERT INTO booking (kode_booking, id_customer, id_capster, tipe_booking, tanggal_booking, jam_mulai, jam_selesai,
-                                status_booking, total_harga, nominal_dp, gaya_try_on, pengingat_terkirim_at, created_at, updated_at)
-           VALUES ($1, $2, $3, 'online', $4::date, $5::time, $6::time, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, $12::timestamptz)
+                                status_booking, total_harga, nominal_dp, gaya_try_on, pengingat_terkirim_at, created_at, updated_at, id_cabang)
+           VALUES ($1, $2, $3, 'online', $4::date, $5::time, $6::time, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, $12::timestamptz, $13)
            RETURNING id_booking::int AS id, kode_booking AS code`,
           [
             generateCode(), customer.id, chosen.id, input.date, toTime(startMinutes), toTime(endMinutes), status, service.price, dp, input.hairstyle ?? null,
             // Booking yang jadwalnya sudah dekat tidak perlu pengingat lagi.
             reminderAlreadyDue(startsText, settings, clock) ? now : null,
             now,
+            chosen.branch_id,
           ],
         )
         const bookingId = inserted.rows[0].id
@@ -199,6 +204,8 @@ async function createBooking({ db, clock, webUrl, otpRequired }, input) {
           tipe_booking: 'online',
           capster_id: chosen.id,
           capster_slug: chosen.slug,
+          cabang_nama: chosen.branch_name ?? null,
+          id_cabang: chosen.branch_id ?? null,
           nama_capster: chosen.name,
           date: input.date,
           time: toTime(startMinutes),
@@ -219,7 +226,9 @@ async function createBooking({ db, clock, webUrl, otpRequired }, input) {
           dp_status: dp > 0 ? 'menunggu' : null,
           wa_status: null,
         }
-        await enqueueMessage(tx, { bookingId, kind: status === 'dikonfirmasi' ? 'bukti_booking' : 'instruksi_dp', phone, reservation: toDto(row, settings), settings, webUrl, now })
+        const reservation = toDto(row, settings)
+        await enqueueMessage(tx, { bookingId, kind: status === 'dikonfirmasi' ? 'bukti_booking' : 'instruksi_dp', phone, reservation, settings, webUrl, now })
+        await notifyAdmins(tx, { kind: 'booking_baru', bookingId, reservation, now })
         return toDto({ ...row, wa_status: 'menunggu' }, settings) // pesan WhatsApp sudah diantrekan
       })
     } catch (error) {
@@ -252,6 +261,10 @@ async function rescheduleBooking({ db, clock, webUrl }, { code, phone, barberId,
       }
 
       const capster = await loadCapsterBySlug(tx, barberId)
+      // Jadwal diubah di cabang yang sama; pindah cabang berarti membuat booking baru.
+      if (current.id_cabang && capster.branch_id && capster.branch_id !== current.id_cabang) {
+        throw conflict('barber_other_branch', `Kapster ${capster.name} bertugas di cabang lain. Pilih kapster dari cabang ${current.cabang_nama ?? 'booking ini'}.`)
+      }
       await lockCapsterDay(tx, capster.id, date)
       await expireInTx(tx, { settings, clock, webUrl, capsterId: capster.id, date })
       // Waktu yang ditahan dihitung dari durasi layanan pada booking ini (dibulatkan ke kelipatan slot). Booking lama yang
@@ -272,6 +285,7 @@ async function rescheduleBooking({ db, clock, webUrl }, { code, phone, barberId,
       )
       const { dto } = await loadBooking(tx, current.id, settings)
       await enqueueMessage(tx, { bookingId: current.id, kind: 'jadwal_diubah', phone: current.no_whatsapp, reservation: dto, settings, webUrl, now })
+      await notifyAdmins(tx, { kind: 'jadwal_diubah', bookingId: current.id, reservation: dto, extra: { from: `${whenText(current.date, current.time)} · Kapster ${current.nama_capster}` }, now })
       return (await loadBooking(tx, current.id, settings)).dto
     })
   } catch (error) {
@@ -300,6 +314,7 @@ async function cancelBooking({ db, clock, webUrl }, { code, phone }) {
     await tx.query(`UPDATE pembayaran SET status_pembayaran = 'gagal' WHERE id_booking = $1 AND jenis_pembayaran = 'dp' AND status_pembayaran = 'menunggu'`, [current.id])
     const { dto } = await loadBooking(tx, current.id, settings)
     await enqueueMessage(tx, { bookingId: current.id, kind: 'pembatalan', phone: current.no_whatsapp, reservation: { ...dto, cancelReason: 'Dibatalkan oleh pelanggan' }, settings, webUrl, now })
+    await notifyAdmins(tx, { kind: 'booking_dibatalkan', bookingId: current.id, reservation: dto, extra: { reason: 'Dibatalkan oleh pelanggan' }, now })
     return (await loadBooking(tx, current.id, settings)).dto
   })
 }

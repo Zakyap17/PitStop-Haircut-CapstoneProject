@@ -54,11 +54,34 @@ async function loadService(db, key) {
   return rows[0]
 }
 
-/** Capster aktif dan tersedia (saklar admin menyala), berurutan menurut id. Yang sedang tidak tersedia tidak ikut dipilihkan. */
-async function loadCapsters(db) {
+/** Cabang aktif yang boleh dipilih customer. Cabang nonaktif tidak tampil dan tidak bisa menerima booking baru. */
+async function loadBranches(db) {
   const { rows } = await db.query(
-    `SELECT c.id_capster::int AS id, ${capsterKey('c')} AS slug, c.nama_capster AS name, ${capsterOffDays('c')} AS off_days
-       FROM capster c WHERE c.status_aktif AND ${capsterAvailable('c')} ORDER BY c.id_capster`,
+    `SELECT id_cabang::int AS id, nama_cabang AS name, alamat AS address, no_kontak AS phone FROM cabang WHERE status_aktif ORDER BY id_cabang`,
+  )
+  return rows
+}
+
+/** Memastikan cabang yang dipilih ada dan aktif. Kosong = tidak membatasi cabang. */
+async function assertBranch(db, branchId) {
+  if (branchId === undefined || branchId === null || branchId === '') return null
+  const id = Number(branchId)
+  const { rows } = Number.isSafeInteger(id) ? await db.query('SELECT id_cabang::int AS id, status_aktif FROM cabang WHERE id_cabang = $1', [id]) : { rows: [] }
+  if (rows.length === 0) throw notFound('Cabang tidak ditemukan.')
+  if (!rows[0].status_aktif) throw conflict('branch_inactive', 'Cabang ini sedang tidak menerima booking. Pilih cabang lain.')
+  return id
+}
+
+/**
+ * Capster aktif dan tersedia (saklar admin menyala), berurutan menurut id. Yang sedang tidak tersedia tidak ikut dipilihkan.
+ * branchId mengisi hanya capster di cabang itu; tanpa branchId semua cabang.
+ */
+async function loadCapsters(db, branchId = null) {
+  const { rows } = await db.query(
+    `SELECT c.id_capster::int AS id, ${capsterKey('c')} AS slug, c.nama_capster AS name, ${capsterOffDays('c')} AS off_days, c.id_cabang::int AS branch_id,
+              (SELECT nama_cabang FROM cabang WHERE id_cabang = c.id_cabang) AS branch_name
+       FROM capster c WHERE c.status_aktif AND ${capsterAvailable('c')} AND ($1::bigint IS NULL OR c.id_cabang = $1::bigint) ORDER BY c.id_capster`,
+    [branchId],
   )
   return rows
 }
@@ -67,7 +90,7 @@ async function loadCapsterBySlug(db, key) {
   const { rows } = await db.query(
     `SELECT * FROM (
        SELECT c.id_capster::int AS id, ${capsterKey('c')} AS slug, c.nama_capster AS name, ${capsterOffDays('c')} AS off_days,
-              ${capsterAvailable('c')} AS available
+              c.id_cabang::int AS branch_id, (SELECT nama_cabang FROM cabang WHERE id_cabang = c.id_cabang) AS branch_name, ${capsterAvailable('c')} AS available
          FROM capster c WHERE c.status_aktif
      ) capster WHERE slug = $1`,
     [key],
@@ -168,12 +191,13 @@ function isCapsterFree({ capster, date, startMinutes, duration, busy, schedules 
  * Ketersediaan satu hari untuk satu layanan: untuk tiap jam, daftar capster (slug) yang bisa melayani.
  * Jam tanpa capster tetap dikirim (barbers kosong) supaya tampilan bisa menandainya penuh.
  */
-async function getAvailability({ db, settings, clock }, { date, serviceId }) {
+async function getAvailability({ db, settings, clock }, { date, serviceId, branchId }) {
   assertBookableDate(date, settings, clock)
   const service = await loadService(db, serviceId)
+  const branch = await assertBranch(db, branchId)
   const [slotTimes, capsters, schedules, busy] = await Promise.all([
     loadSlotTimes(db),
-    loadCapsters(db),
+    loadCapsters(db, branch),
     loadSchedules(db, date),
     loadBusyIntervals(db, date, { settings, clock }),
   ])
@@ -201,6 +225,8 @@ module.exports = {
   slotLengthMinutes,
   loadReservedMinutes,
   loadService,
+  loadBranches,
+  assertBranch,
   loadCapsters,
   loadCapsterBySlug,
   loadSchedules,

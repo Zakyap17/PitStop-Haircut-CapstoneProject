@@ -18,6 +18,7 @@ type Order = {
   phone: string
   services: string
   capster: string
+  branch: string
   serviceStatus: string
   total: number
   paid: number
@@ -57,6 +58,7 @@ function fromBooking(b: Item): Order {
     phone: b.no_whatsapp,
     services: b.layanan || '',
     capster: b.nama_capster || '',
+    branch: b.nama_cabang || '',
     serviceStatus: b.status_booking === 'dibatalkan' ? 'dibatalkan' : b.status_layanan || 'belum dimulai',
     total: Number(b.total_harga),
     paid: Number(b.total_dibayar),
@@ -75,6 +77,7 @@ function fromWalkin(t: Item): Order {
     phone: t.no_whatsapp,
     services: t.layanan || '',
     capster: t.nama_capster || '',
+    branch: t.nama_cabang || '',
     serviceStatus: WALKIN_STATUS[String(t.status_layanan)] || 'belum dimulai',
     total: Number(t.total_tagihan),
     paid: Number(t.total_dibayar),
@@ -197,6 +200,8 @@ export function AdminOrdersPage() {
   }, [reschedule, newDate, newCapster])
 
   const orders = useMemo(() => [...bookings.map(fromBooking), ...walkins.map(fromWalkin)].sort((a, b) => b.when - a.when), [bookings, walkins])
+  // Nama cabang hanya ditampilkan kalau daftar memuat lebih dari satu cabang (owner yang melihat semua cabang).
+  const multiBranch = useMemo(() => new Set(orders.map((order) => order.branch).filter(Boolean)).size > 1, [orders])
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase()
     return orders.filter((order) => {
@@ -417,7 +422,7 @@ export function AdminOrdersPage() {
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${order.kind === 'online' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-900'}`}>{order.kind === 'online' ? 'Online' : 'Walk-in'}</span>
                         <br />{order.customer}<br /><span className="text-xs text-muted-foreground">{order.phone}</span>
                       </td>
-                      <td className="px-4 py-3">{order.services || '—'}<br /><span className="text-xs text-muted-foreground">{order.capster || 'Belum ditugaskan'}</span></td>
+                      <td className="px-4 py-3">{order.services || '—'}<br /><span className="text-xs text-muted-foreground">{order.capster || 'Belum ditugaskan'}{multiBranch && order.branch ? ` · ${order.branch}` : ''}</span></td>
                       <td className="px-4 py-3">
                         {SERVICE_LABEL[order.serviceStatus] || order.serviceStatus}
                         {!cancelled && (

@@ -47,32 +47,40 @@ async function recordDailyPayroll(pool, date) {
             WHERE rl.status_layanan='layanan selesai' AND b.tanggal_booking=$1::date
            UNION ALL SELECT id_capster FROM transaksi
             WHERE status_layanan='selesai' AND (created_at AT TIME ZONE '${ZONE}')::date=$1::date
-         ) SELECT c.id_pengguna,c.nama_capster,count(*)::int AS heads
+         ) SELECT c.id_pengguna,c.nama_capster,c.id_cabang,count(*)::int AS heads
              FROM served s JOIN capster c ON c.id_capster=s.id_capster
-            GROUP BY c.id_pengguna,c.nama_capster ORDER BY c.nama_capster`,
+            GROUP BY c.id_pengguna,c.nama_capster,c.id_cabang ORDER BY c.nama_capster`,
         [date],
       )
     ).rows
 
-    const active = (
-      await client.query(
-        `SELECT (EXISTS (SELECT 1 FROM booking WHERE tanggal_booking=$1::date AND status_booking<>'dibatalkan')
-              OR EXISTS (SELECT 1 FROM transaksi WHERE (created_at AT TIME ZONE '${ZONE}')::date=$1::date)) AS active`,
-        [date],
-      )
-    ).rows[0].active
-    const admins = active ? (await client.query(`SELECT id_pengguna,nama_lengkap FROM pengguna WHERE role='admin' AND status_aktif ORDER BY nama_lengkap`)).rows : []
+    // Cabang yang ada aktivitas hari itu. Admin hanya digaji kalau cabangnya sendiri buka; admin tanpa cabang digaji kalau cabang mana pun buka.
+    const activeBranches = new Set(
+      (
+        await client.query(
+          `SELECT id_cabang FROM booking WHERE tanggal_booking=$1::date AND status_booking<>'dibatalkan'
+           UNION SELECT id_cabang FROM transaksi WHERE (created_at AT TIME ZONE '${ZONE}')::date=$1::date`,
+          [date],
+        )
+      ).rows.map((row) => String(row.id_cabang)),
+    )
+    const anyActive = activeBranches.size > 0
+    const admins = (await client.query(`SELECT id_pengguna,nama_lengkap,id_cabang FROM pengguna WHERE role='admin' AND status_aktif ORDER BY nama_lengkap`)).rows.filter((row) =>
+      row.id_cabang == null ? anyActive : activeBranches.has(String(row.id_cabang)),
+    )
 
     const entries = [
       ...capsters
         .filter((row) => row.id_pengguna != null && row.heads > 0)
         .map((row) => ({
           userId: row.id_pengguna,
+          branchId: row.id_cabang,
           amount: capsterPay(row.heads),
           description: `Gaji otomatis capster ${row.nama_capster}: ${row.heads} kepala (${rupiah(CAPSTER_BASE)} + ${row.heads} x ${rupiah(CAPSTER_PER_HEAD)})`,
         })),
       ...admins.map((row) => ({
         userId: row.id_pengguna,
+        branchId: row.id_cabang,
         amount: ADMIN_DAILY,
         description: `Gaji otomatis admin/kasir ${row.nama_lengkap}: ${rupiah(ADMIN_DAILY)} per hari`,
       })),
@@ -80,12 +88,13 @@ async function recordDailyPayroll(pool, date) {
 
     let created = 0
     for (const entry of entries) {
-      // id_pengguna diisi dengan karyawan yang digaji; kombinasi karyawan + kategori + tanggal menjadi kunci anti ganda.
+      // id_pengguna diisi dengan karyawan yang digaji. Pasangan (gaji_untuk, gaji_tanggal) menjadi kunci anti ganda dan tidak
+      // berubah walau owner mengedit tanggal atau kategori barisnya, jadi baris yang sudah diedit tidak dibuat ulang.
       const result = await client.query(
-        `INSERT INTO pengeluaran(id_pengguna,kategori,deskripsi,nominal,tanggal_pengeluaran)
-         SELECT $1::bigint,$2::varchar,$3::text,$4::numeric,$5::date
-          WHERE NOT EXISTS (SELECT 1 FROM pengeluaran WHERE id_pengguna=$1::bigint AND kategori=$2::varchar AND tanggal_pengeluaran=$5::date)`,
-        [entry.userId, CATEGORY, entry.description, entry.amount, date],
+        `INSERT INTO pengeluaran(id_pengguna,kategori,deskripsi,nominal,tanggal_pengeluaran,id_cabang,otomatis,gaji_untuk,gaji_tanggal)
+         VALUES($1::bigint,$2::varchar,$3::text,$4::numeric,$5::date,coalesce($6::bigint,cabang_bawaan()),true,$1::bigint,$5::date)
+         ON CONFLICT (gaji_untuk,gaji_tanggal) WHERE gaji_untuk IS NOT NULL DO NOTHING`,
+        [entry.userId, CATEGORY, entry.description, entry.amount, date, entry.branchId ?? null],
       )
       created += result.rowCount
     }

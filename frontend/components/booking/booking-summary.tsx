@@ -28,6 +28,7 @@ export function BookingSummary({ form, formId }: { form: BookingForm; formId: st
   const dateText = selectedDay ? selectedDay.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' }) : null
 
   const missing = [
+    form.multiBranch && !form.branchId && 'cabang',
     !time && 'jam',
     !barberId && 'kapster',
     form.customerName.trim().length < 2 && 'nama',
@@ -63,6 +64,13 @@ export function BookingSummary({ form, formId }: { form: BookingForm; formId: st
                 <dd className="mt-0.5 text-sm text-muted-foreground">Pilih jam</dd>
               )}
             </div>
+
+            {form.multiBranch && (
+              <div>
+                <dt className={label}>Cabang</dt>
+                <dd className={cn('mt-1 text-base font-semibold', !form.branch && 'font-normal text-muted-foreground')}>{form.branch?.name ?? 'Belum dipilih'}</dd>
+              </div>
+            )}
 
             <div>
               <dt className={label}>Kapster</dt>

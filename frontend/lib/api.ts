@@ -46,6 +46,8 @@ export type NewReservation = {
   serviceId: string
   /** Kosong atau "any" = tanpa preferensi capster. */
   barberId?: string
+  /** Cabang yang dipilih; kosong = tidak dibatasi (toko satu cabang). */
+  branchId?: number
   date: string
   time: string
   customerName: string
@@ -57,7 +59,8 @@ export type NewReservation = {
 }
 
 export const api = {
-  getAvailability: (date: string, serviceId: string) => request<Availability>('GET', `/api/availability?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}`),
+  getAvailability: (date: string, serviceId: string, branchId?: number | null) =>
+    request<Availability>('GET', `/api/availability?date=${encodeURIComponent(date)}&serviceId=${encodeURIComponent(serviceId)}${branchId ? `&branchId=${branchId}` : ''}`),
 
   /**
    * Meminta kode OTP 6 digit dikirim ke WhatsApp nomor itu. `to` adalah nomor yang sudah disamarkan. purpose "history" (nama tidak perlu) hanya

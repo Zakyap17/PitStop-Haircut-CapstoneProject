@@ -12,11 +12,13 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 
 const schemas = {
-  availability: z.object({ date: isoDate, serviceId: text(60) }),
+  availability: z.object({ date: isoDate, serviceId: text(60), branchId: z.coerce.number().int().positive().optional() }),
   create: z.object({
     serviceId: text(60),
     // Kosong atau "any" = tanpa preferensi capster.
     barberId: z.string().trim().max(60).optional(),
+    // Cabang yang dipilih customer. Kosong = tidak dibatasi (capster dari cabang mana pun).
+    branchId: z.number().int().positive().optional(),
     date: isoDate,
     time: hhmm,
     customerName: z.string().trim().min(2).max(100),

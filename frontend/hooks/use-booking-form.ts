@@ -30,7 +30,7 @@ const SCHEDULE_CONFLICTS = new Set(['slot_taken', 'slot_unavailable', 'date_out_
 /** State dan aturan form reservasi di landing page. Submit membuat reservasi di server lalu membuka halaman e-tiket. */
 export function useBookingForm() {
   const router = useRouter()
-  const { services, barbers, booking: rules } = useCatalog()
+  const { services, barbers, branches = [], booking: rules } = useCatalog()
   const tryOnChoice = useTryOnChoice()
 
   const [serviceId, setServiceId] = useState(services[0]?.id ?? '')
@@ -41,8 +41,20 @@ export function useBookingForm() {
   const [otp, setOtp] = useState<OtpState | null>(null)
   const otpRequired = rules.otpRequired === true
 
-  const schedule = useScheduleSelection(serviceId || null)
+  // Toko beberapa cabang: pelanggan memilih cabang dulu. Satu cabang saja dipakai otomatis (tanpa langkah pilihan).
+  const multiBranch = branches.length > 1
+  const [pickedBranchId, setPickedBranchId] = useState<number | null>(null)
+  const branchId = multiBranch ? pickedBranchId : (branches[0]?.id ?? null)
+  const branch = branches.find((item) => item.id === branchId) ?? null
+  const schedule = useScheduleSelection(serviceId || null, branchId)
   const { days, selectDay, setBarberId, selectedDay, time, barberId } = schedule
+
+  // Ganti cabang: kapster dan jam yang dipilih di cabang sebelumnya dilepas.
+  const setBranchId = (next: number) => {
+    if (next === pickedBranchId) return
+    setPickedBranchId(next)
+    setBarberId(null)
+  }
 
   const service = services.find((item) => item.id === serviceId) ?? services[0]
 
@@ -61,15 +73,18 @@ export function useBookingForm() {
 
     if (wantedService) setServiceId(wantedService.id)
     if (wantedBarber) {
+      // Kapster dari cabang tertentu: cabangnya ikut terpilih.
+      if (multiBranch && wantedBarber.branchId) setPickedBranchId(wantedBarber.branchId)
       // Mulai dari hari terdekat saat kapster itu masuk, supaya pilihannya tidak langsung gugur.
       const workingDay = days.findIndex((day) => !wantedBarber.offDays.includes(day.getDay()))
       if (workingDay >= 0) selectDay(workingDay)
       setBarberId(wantedBarber.id)
     }
     window.history.replaceState(null, '', window.location.pathname + window.location.hash)
-  }, [days, services, barbers, selectDay, setBarberId])
+  }, [days, services, barbers, multiBranch, selectDay, setBarberId])
 
   const isValid =
+    (!multiBranch || branchId !== null) &&
     selectedDay !== null &&
     schedule.isoDate !== null &&
     time !== null &&
@@ -87,6 +102,7 @@ export function useBookingForm() {
       const reservation = await api.createReservation({
         serviceId: service.id,
         barberId,
+        branchId: branchId ?? undefined,
         date: schedule.isoDate,
         time,
         customerName: customerName.trim(),
@@ -151,6 +167,11 @@ export function useBookingForm() {
     closeOtp: () => setOtp(null),
     tryOnChoice,
     clearTryOnChoice,
+    branches,
+    multiBranch,
+    branchId,
+    branch,
+    setBranchId,
     services,
     service,
     serviceId,

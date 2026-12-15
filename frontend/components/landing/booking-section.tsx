@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { BookingSummary } from '@/components/booking/booking-summary'
+import { BranchList } from '@/components/booking/branch-list'
 import { OtpDialog } from '@/components/booking/otp-dialog'
 import { useCatalog } from '@/components/providers/catalog-provider'
 import { ScheduleFields } from '@/components/booking/schedule-fields'
@@ -23,6 +24,8 @@ export function BookingSection() {
   const form = useBookingForm()
   const { booking: rules } = useCatalog()
   const knownName = useKnownCustomerName(form.customerPhone, form.customerName, form.setCustomerName)
+  // Toko beberapa cabang: langkah "Cabang" disisipkan setelah layanan, jadi nomor langkah berikutnya bergeser satu.
+  const shift = form.multiBranch ? 1 : 0
 
   return (
     <section id="reservasi" className="theme-alt relative overflow-hidden bg-background pb-24 md:pb-32">
@@ -53,15 +56,24 @@ export function BookingSection() {
               <ServiceList services={form.services} selectedId={form.serviceId} onSelect={form.setServiceId} />
             </fieldset>
 
+            {form.multiBranch && (
+              <div className="border-t border-border pt-8">
+                <fieldset className="min-w-0">
+                  <StepLegend step={2} title="Cabang" hint="Pilih satu" />
+                  <BranchList branches={form.branches} selectedId={form.branchId} onSelect={form.setBranchId} />
+                </fieldset>
+              </div>
+            )}
+
             <ScheduleFields
               schedule={form}
-              dateLegend={<StepLegend step={2} title="Tanggal & jam" hint={`${rules.daysAhead} hari ke depan`} />}
-              barberLegend={<StepLegend step={3} title="Kapster" />}
+              dateLegend={<StepLegend step={2 + shift} title="Tanggal & jam" hint={`${rules.daysAhead} hari ke depan`} />}
+              barberLegend={<StepLegend step={3 + shift} title="Kapster" />}
             />
 
             <div className="border-t border-border pt-8">
               <fieldset className="min-w-0">
-                <StepLegend step={4} title="Data kamu" />
+                <StepLegend step={4 + shift} title="Data kamu" />
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="flex flex-col gap-2 text-sm font-medium">
                     Nomor WhatsApp

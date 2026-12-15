@@ -6,6 +6,8 @@ import { usePathname, useRouter } from 'next/navigation'
 import { Menu, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { internalApi, type InternalUser } from '@/lib/internal-api'
+import { BranchFilter } from '@/components/internal/branch-filter'
+import { NotificationBell } from '@/components/internal/notification-bell'
 
 const roleNames = { owner: 'Owner', admin: 'Admin / Kasir', capster: 'Capster' }
 const navByRole = {
@@ -15,7 +17,7 @@ const navByRole = {
   ],
   owner: [
     ['Dashboard', '/owner'], ['Laporan', '/owner/reports'], ['Pengguna', '/owner/staff'], ['Layanan', '/owner/services'],
-    ['Pengeluaran', '/owner/expenses'], ['Galeri', '/owner/gallery'], ['Pengaturan DP', '/owner/dp-settings'], ['Jejak Audit', '/owner/audit'],
+    ['Pengeluaran', '/owner/expenses'], ['Cabang', '/owner/branches'], ['Galeri', '/owner/gallery'], ['Pengaturan DP', '/owner/dp-settings'], ['Jejak Audit', '/owner/audit'],
     ['Atur Capster', '/admin/capsters'], ['Booking & Transaksi', '/admin/bookings'], ['Pelanggan', '/admin/customers'],
   ],
   capster: [
@@ -96,7 +98,11 @@ export function InternalWorkspace({ children, allowed }: { children: ReactNode; 
             <button type="button" onClick={toggleMenu} aria-label="Buka atau tutup menu" aria-controls="menu-internal" aria-expanded={menuOpen || !collapsed} className="rounded-md border border-border p-2 hover:bg-soft"><Menu className="size-5" aria-hidden="true" /></button>
             <strong className="flex min-w-0 items-center gap-2 truncate text-sm"><Image src="/images/brand/logo-mark.png" alt="" width={28} height={28} className="size-7 shrink-0 rounded-full" /><span className="truncate">PitStop · {roleNames[user.role]}</span></strong>
           </div>
-          <p className="hidden truncate text-sm text-muted-foreground sm:block">{user.name}</p>
+          <div className="flex shrink-0 items-center gap-3">
+            <BranchFilter user={user} />
+            <NotificationBell user={user} />
+            <p className="hidden truncate text-sm text-muted-foreground sm:block">{user.name}</p>
+          </div>
         </header>
         {error && <p role="alert" className="mx-4 mt-4 text-sm text-destructive">{error}</p>}
         <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 p-4 sm:p-7">{children}</main>

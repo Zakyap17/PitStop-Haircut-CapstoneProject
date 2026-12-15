@@ -9,6 +9,9 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Pool, types: pgTypes } = require('pg');
 const { normalizePhone } = require('../lib/phone');
+const { registerExpenseRoutes } = require('./expenses');
+const { registerNotificationRoutes } = require('./notifications');
+const { notifyAdmins } = require('../notifications/admin');
 
 const app = express.Router();
 const COOKIE_NAME = 'pitstop_internal_session';
@@ -108,7 +111,7 @@ function auth(requiredRoles = roles) {
     const transientCodes=new Set(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EHOSTUNREACH','EAUTHTIMEOUT','08006','08001','57P01']);
     let rows;
     for(let attempt=0;attempt<2;attempt++) {
-      try { ({rows}=await pool.query('SELECT u.id_pengguna,u.nama_lengkap,u.email,u.role,u.status_aktif,c.id_capster,c.status_aktif AS capster_aktif FROM pengguna u LEFT JOIN capster c ON c.id_pengguna=u.id_pengguna WHERE u.id_pengguna=$1',[Number(claims.sub)])); break; }
+      try { ({rows}=await pool.query('SELECT u.id_pengguna,u.nama_lengkap,u.email,u.role,u.status_aktif,u.id_cabang,c.id_capster,c.status_aktif AS capster_aktif FROM pengguna u LEFT JOIN capster c ON c.id_pengguna=u.id_pengguna WHERE u.id_pengguna=$1',[Number(claims.sub)])); break; }
       catch(error) {
         const code=error?.code || error?.errors?.[0]?.code || error?.cause?.code;
         if(attempt===0&&transientCodes.has(code)) { await new Promise(resolve=>setTimeout(resolve,200)); continue; }
@@ -120,7 +123,7 @@ function auth(requiredRoles = roles) {
     if (!active || !active.status_aktif || !requiredRoles.includes(active.role)) return fail(res,401,'Akun tidak aktif atau sesi sudah tidak berlaku.');
     if (active.role==='capster' && !active.id_capster) return fail(res,403,'Profil capster belum tersedia.');
     if (active.role==='capster' && !active.capster_aktif) return fail(res,401,'Akun capster tidak aktif.');
-    req.user = { id: Number(active.id_pengguna), name: active.nama_lengkap, email: active.email, role: active.role, capsterId: active.id_capster || null };
+    req.user = { id: Number(active.id_pengguna), name: active.nama_lengkap, email: active.email, role: active.role, capsterId: active.id_capster || null, branchId: active.id_cabang ? Number(active.id_cabang) : null };
     next();
   };
 }
@@ -131,6 +134,15 @@ const allInternal = auth();
 const cookieOptions = () => ({ httpOnly: true, secure: process.env.COOKIE_SECURE === 'true', sameSite: process.env.COOKIE_SECURE === 'true' ? 'none' : 'lax', path: '/', maxAge: 8 * 60 * 60 * 1000 });
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const money = (value) => Number(value || 0);
+// Cabang yang menyaring data: admin hanya melihat cabangnya sendiri; owner memilih lewat ?cabang=<id> (kosong atau "all" = semua cabang).
+// Hasil null = tidak menyaring. Dipakai sebagai parameter ($n::bigint IS NULL OR kolom_id_cabang = $n::bigint).
+function branchScope(req) {
+  if (req.user.role === 'admin') return req.user.branchId || null;
+  const raw = req.query?.cabang;
+  if (raw == null || raw === '' || raw === 'all') return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
 const dateToday = "(now() AT TIME ZONE 'Asia/Jakarta')::date";
 // Booking yang sudah dikonfirmasi berarti DP-nya sudah dibayar (e-tiket customer "Tiketmu sudah siap"). Kalau status diubah langsung
 // di tabel booking, baris DP di tabel pembayaran masih "menunggu" atau tidak ada, sehingga halaman admin tetap menulis belum dibayar.
@@ -211,7 +223,8 @@ app.post('/api/internal/auth/login', requireDb, requireSecret, asyncRoute(async 
   const password = String(req.body?.password || '');
   if (!email || !password) return fail(res, 400, 'Email dan password wajib diisi.');
   const { rows } = await pool.query(
-    `SELECT u.id_pengguna, u.nama_lengkap, u.email, u.password_hash, u.role, u.status_aktif,
+    `SELECT u.id_pengguna, u.nama_lengkap, u.email, u.password_hash, u.role, u.status_aktif, u.id_cabang,
+            (SELECT nama_cabang FROM cabang WHERE id_cabang=u.id_cabang) AS nama_cabang,
             c.id_capster,c.status_aktif AS capster_aktif
        FROM pengguna u LEFT JOIN capster c ON c.id_pengguna = u.id_pengguna
       WHERE lower(u.email) = $1 LIMIT 1`, [email]);
@@ -224,13 +237,13 @@ app.post('/api/internal/auth/login', requireDb, requireSecret, asyncRoute(async 
   const token = jwt.sign({ sub: user.id_pengguna, name: user.nama_lengkap, email: user.email, role: user.role, capsterId: user.id_capster }, JWT_SECRET, { expiresIn: '8h' });
   res.cookie(COOKIE_NAME, token, cookieOptions());
   await audit(user.id_pengguna, 'login', 'pengguna', user.id_pengguna);
-  res.json({ user: { id: user.id_pengguna, name: user.nama_lengkap, email: user.email, role: user.role, capsterId: user.id_capster } });
+  res.json({ user: { id: user.id_pengguna, name: user.nama_lengkap, email: user.email, role: user.role, capsterId: user.id_capster, branchId: user.id_cabang ? Number(user.id_cabang) : null, branchName: user.nama_cabang || null } });
 }));
 app.post('/api/internal/auth/logout', (req, res) => { res.clearCookie(COOKIE_NAME, { ...cookieOptions(), maxAge: undefined }); res.json({ ok: true }); });
 app.get('/api/internal/auth/me', requireDb, allInternal, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query('SELECT id_pengguna, nama_lengkap, email, role, status_aktif FROM pengguna WHERE id_pengguna = $1', [req.user.id]);
+  const { rows } = await pool.query('SELECT id_pengguna, nama_lengkap, email, role, status_aktif, id_cabang, (SELECT nama_cabang FROM cabang WHERE id_cabang=pengguna.id_cabang) AS nama_cabang FROM pengguna WHERE id_pengguna = $1', [req.user.id]);
   if (!rows[0]?.status_aktif) { res.clearCookie(COOKIE_NAME, cookieOptions()); return fail(res, 401, 'Akun tidak aktif.'); }
-  res.json({ user: { id: rows[0].id_pengguna, name: rows[0].nama_lengkap, email: rows[0].email, role: rows[0].role, capsterId: req.user.capsterId } });
+  res.json({ user: { id: rows[0].id_pengguna, name: rows[0].nama_lengkap, email: rows[0].email, role: rows[0].role, capsterId: req.user.capsterId, branchId: rows[0].id_cabang ? Number(rows[0].id_cabang) : null, branchName: rows[0].nama_cabang || null } });
 }));
 
 // Role-aware dashboard data.
@@ -265,30 +278,31 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
     const todaySchedule = [...schedule.rows,...walkins.rows].sort((a,b)=>String(a.jam_mulai).localeCompare(String(b.jam_mulai))).slice(0,8);
     return res.json({ role: 'capster', metrics: rows[0], schedule: todaySchedule });
   }
+  const branch = branchScope(req);
   const base = await pool.query(
-    `SELECT (SELECT count(*) FROM booking WHERE tanggal_booking=${dateToday} AND status_booking <> 'dibatalkan')::int AS bookings_today,
-            (SELECT count(*) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday})::int AS transactions_today,
-            (SELECT coalesce(sum(total_dibayar),0) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday}) AS revenue_today,
-            (SELECT count(*) FROM booking WHERE status_booking IN ('menunggu_konfirmasi','menunggu konfirmasi'))::int AS awaiting_confirmation,
-            (SELECT count(*) FROM customer) ::int AS customer_count`);
+    `SELECT (SELECT count(*) FROM booking WHERE tanggal_booking=${dateToday} AND status_booking <> 'dibatalkan' AND ($1::bigint IS NULL OR id_cabang=$1::bigint))::int AS bookings_today,
+            (SELECT count(*) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} AND ($1::bigint IS NULL OR id_cabang=$1::bigint))::int AS transactions_today,
+            (SELECT coalesce(sum(total_dibayar),0) FROM transaksi WHERE (created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} AND ($1::bigint IS NULL OR id_cabang=$1::bigint)) AS revenue_today,
+            (SELECT count(*) FROM booking WHERE status_booking IN ('menunggu_konfirmasi','menunggu konfirmasi') AND ($1::bigint IS NULL OR id_cabang=$1::bigint))::int AS awaiting_confirmation,
+            (SELECT count(*) FROM customer) ::int AS customer_count`,[branch]);
   const schedule = await pool.query(
     `SELECT b.id_booking,b.kode_booking,b.tanggal_booking,b.jam_mulai,b.jam_selesai,b.status_booking,c.nama_customer,
             cp.nama_capster,string_agg(l.nama_layanan, ', ' ORDER BY l.nama_layanan) AS layanan
        FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster
        LEFT JOIN booking_layanan bl ON bl.id_booking=b.id_booking LEFT JOIN layanan l ON l.id_layanan=bl.id_layanan
-      WHERE b.tanggal_booking=${dateToday} AND b.status_booking <> 'dibatalkan'
+      WHERE b.tanggal_booking=${dateToday} AND b.status_booking <> 'dibatalkan' AND ($1::bigint IS NULL OR b.id_cabang=$1::bigint)
         AND NOT EXISTS (SELECT 1 FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking AND rl.status_layanan='layanan selesai')
-      GROUP BY b.id_booking,c.nama_customer,cp.nama_capster ORDER BY b.jam_mulai LIMIT 8`);
+      GROUP BY b.id_booking,c.nama_customer,cp.nama_capster ORDER BY b.jam_mulai LIMIT 8`,[branch]);
   const walkinSchedule=await pool.query(`SELECT NULL::bigint AS id_booking,t.id_transaksi,t.kode_transaksi AS kode_booking,
       (t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS tanggal_booking,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','HH24:MI')::time AS jam_mulai,
       t.status_layanan AS status_booking,c.nama_customer,cp.nama_capster,
       ${WALKIN_SERVICES} AS layanan
       FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-      WHERE t.jenis_transaksi='walk-in' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} GROUP BY t.id_transaksi,c.nama_customer,cp.nama_capster`);
-  const recent = await pool.query(`SELECT id_transaksi,kode_transaksi,jenis_transaksi,total_tagihan,total_dibayar,status_transaksi,created_at FROM transaksi ORDER BY created_at DESC LIMIT 6`);
-  const data = { role: req.user.role, metrics: base.rows[0], schedule: [...schedule.rows,...walkinSchedule.rows].sort((a,b)=>String(a.jam_mulai).localeCompare(String(b.jam_mulai))).slice(0,8), recentTransactions: recent.rows };
+      WHERE t.jenis_transaksi='walk-in' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date=${dateToday} AND ($1::bigint IS NULL OR t.id_cabang=$1::bigint) GROUP BY t.id_transaksi,c.nama_customer,cp.nama_capster`,[branch]);
+  const recent = await pool.query(`SELECT id_transaksi,kode_transaksi,jenis_transaksi,total_tagihan,total_dibayar,status_transaksi,created_at FROM transaksi WHERE ($1::bigint IS NULL OR id_cabang=$1::bigint) ORDER BY created_at DESC LIMIT 6`,[branch]);
+  const data = { role: req.user.role, branchId: branch, metrics: base.rows[0], schedule: [...schedule.rows,...walkinSchedule.rows].sort((a,b)=>String(a.jam_mulai).localeCompare(String(b.jam_mulai))).slice(0,8), recentTransactions: recent.rows };
   if (req.user.role === 'owner') {
-    const expenses = await pool.query(`SELECT coalesce(sum(nominal),0) AS expense_today FROM pengeluaran WHERE tanggal_pengeluaran=${dateToday}`);
+    const expenses = await pool.query(`SELECT coalesce(sum(nominal),0) AS expense_today FROM pengeluaran WHERE tanggal_pengeluaran=${dateToday} AND ($1::bigint IS NULL OR id_cabang=$1::bigint)`,[branch]);
     data.metrics.expenseToday = money(expenses.rows[0].expense_today);
     data.metrics.netToday = money(data.metrics.revenue_today) - data.metrics.expenseToday;
     const performance = await pool.query(`WITH served AS (
@@ -296,7 +310,8 @@ app.get('/api/internal/dashboard', requireDb, allInternal, asyncRoute(async (req
         UNION ALL SELECT id_capster,(created_at AT TIME ZONE 'Asia/Jakarta')::date FROM transaksi WHERE status_layanan='selesai'
       ) SELECT c.id_capster,c.nama_capster,count(s.id_capster)::int AS customers,CASE WHEN count(s.id_capster)=0 THEN 0 ELSE 100000 + count(s.id_capster) * 10000 END AS earnings
           FROM capster c LEFT JOIN served s ON s.id_capster=c.id_capster AND s.service_date=${dateToday}
-         GROUP BY c.id_capster,c.nama_capster ORDER BY customers DESC,c.nama_capster`);
+         WHERE ($1::bigint IS NULL OR c.id_cabang=$1::bigint)
+         GROUP BY c.id_capster,c.nama_capster ORDER BY customers DESC,c.nama_capster`,[branch]);
     data.capsterPerformance = performance.rows;
     const loyal = await pool.query(`${CUSTOMER_STATS} ORDER BY kunjungan_selesai DESC, c.nama_customer LIMIT 50`);
     data.topCustomers = loyal.rows.filter((row) => row.kunjungan_selesai > 0).slice(0, 5).map((row) => ({ id_customer: row.id_customer, nama_customer: row.nama_customer, kunjungan_selesai: row.kunjungan_selesai, kategori: customerCategory(row.kunjungan_selesai) }));
@@ -325,18 +340,20 @@ app.get('/api/internal/dashboard/charts', requireDb, auth(['owner','capster']), 
          SELECT date_trunc($1, t.created_at AT TIME ZONE 'Asia/Jakarta')::date AS bucket_start,
                 sum(t.total_dibayar)::numeric AS amount
            FROM transaksi t WHERE t.created_at AT TIME ZONE 'Asia/Jakarta' >= (SELECT min(bucket_start)::timestamp FROM buckets)
+             AND ($4::bigint IS NULL OR t.id_cabang=$4::bigint)
            GROUP BY 1
        ), expenses AS (
          SELECT date_trunc($1, e.tanggal_pengeluaran::timestamp)::date AS bucket_start,
                 sum(e.nominal)::numeric AS amount
            FROM pengeluaran e WHERE e.tanggal_pengeluaran >= (SELECT min(bucket_start) FROM buckets)
              AND e.tanggal_pengeluaran <= (now() AT TIME ZONE 'Asia/Jakarta')::date
+             AND ($4::bigint IS NULL OR e.id_cabang=$4::bigint)
            GROUP BY 1
        )
        SELECT to_char(b.bucket_start,'YYYY-MM-DD') AS bucket_start,coalesce(r.amount,0)::numeric AS revenue,coalesce(e.amount,0)::numeric AS expenses
          FROM buckets b LEFT JOIN revenue r USING(bucket_start) LEFT JOIN expenses e USING(bucket_start)
         ORDER BY b.bucket_start`,
-      [period.unit,period.count,period.step],
+      [period.unit,period.count,period.step,branchScope(req)],
     );
     return res.json({ role:'owner',period:String(req.query.period || 'daily'),series:rows });
   }
@@ -369,8 +386,9 @@ app.get('/api/internal/dashboard/charts', requireDb, auth(['owner','capster']), 
 // Admin/Cashier manage the service and payment lifecycles independently.
 app.get('/api/internal/bookings', requireDb, adminOwner, asyncRoute(async (req, res) => {
   await reconcileDp();
+  const branch = branchScope(req);
   const { rows } = await pool.query(`SELECT b.id_booking,b.kode_booking,b.tanggal_booking,b.jam_mulai,b.jam_selesai,b.status_booking,b.total_harga,b.nominal_dp,
-      c.nama_customer,c.no_whatsapp,b.id_capster,cp.nama_capster,
+      c.nama_customer,c.no_whatsapp,b.id_capster,cp.nama_capster,b.id_cabang,(SELECT nama_cabang FROM cabang WHERE id_cabang=b.id_cabang) AS nama_cabang,
       coalesce(last_service.status_layanan,'belum dimulai') AS status_layanan,
       coalesce(pay.paid,0)::numeric AS total_dibayar,
       CASE WHEN coalesce(pay.paid,0)>=b.total_harga THEN 'lunas' ELSE 'belum' END AS status_pembayaran,
@@ -384,9 +402,10 @@ app.get('/api/internal/bookings', requireDb, adminOwner, asyncRoute(async (req, 
     LEFT JOIN LATERAL (SELECT coalesce(sum(p.nominal) FILTER(WHERE lower(p.status_pembayaran) IN ('success','verified','terverifikasi','berhasil','dibayar','paid','lunas')),0) AS paid,
       coalesce(jsonb_agg(jsonb_build_object('id',p.id_pembayaran,'jenis',p.jenis_pembayaran,'metode',p.metode_pembayaran,'nominal',p.nominal,'status',p.status_pembayaran,'waktu',p.waktu_bayar) ORDER BY p.waktu_bayar,p.id_pembayaran) FILTER(WHERE p.id_pembayaran IS NOT NULL),'[]'::jsonb) AS payments
       FROM pembayaran p WHERE p.id_booking=b.id_booking) pay ON true
-    LEFT JOIN LATERAL (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_booking=b.id_booking ORDER BY n.id_notifikasi DESC LIMIT 1) notice ON true
+    LEFT JOIN LATERAL (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_booking=b.id_booking AND n.jenis_pesan<>'notifikasi_admin' ORDER BY n.id_notifikasi DESC LIMIT 1) notice ON true
+    WHERE ($1::bigint IS NULL OR b.id_cabang=$1::bigint)
     GROUP BY b.id_booking,c.nama_customer,c.no_whatsapp,cp.nama_capster,last_service.status_layanan,pay.paid,pay.payments,notice.status_kirim
-    ORDER BY b.tanggal_booking DESC,b.jam_mulai DESC LIMIT 300`);
+    ORDER BY b.tanggal_booking DESC,b.jam_mulai DESC LIMIT 300`,[branch]);
   res.json({ bookings: rows });
 }));
 app.get('/api/internal/bookings/:id/available-slots', requireDb, adminOwner, asyncRoute(async (req,res) => {
@@ -426,7 +445,10 @@ app.patch('/api/internal/bookings/:id/service-status', requireDb, adminOwner, as
     if(status==='customer terlambat'&&['layanan dimulai','layanan selesai','dibatalkan'].includes(prev)) throw Object.assign(new Error('Status terlambat hanya bisa digunakan sebelum layanan dimulai.'),{status:409});
     if(status==='belum dimulai'&&!['customer terlambat','belum dimulai','menunggu layanan','menunggu'].includes(prev)) throw Object.assign(new Error('Status layanan yang sudah berjalan tidak dapat dikembalikan.'),{status:409});
     if(status==='dibatalkan') await client.query("UPDATE booking SET status_booking='dibatalkan' WHERE id_booking=$1",[id]);
-    else if(status==='customer terlambat') await client.query("UPDATE booking SET status_booking='customer terlambat' WHERE id_booking=$1",[id]);
+    else if(status==='customer terlambat') {
+      await client.query("UPDATE booking SET status_booking='customer terlambat' WHERE id_booking=$1",[id]);
+      if(prev!=='customer terlambat') await notifyAdmins(client,{kind:'customer_terlambat',bookingId:id});
+    }
     else if(status==='belum dimulai') await client.query("UPDATE booking SET status_booking='dikonfirmasi' WHERE id_booking=$1",[id]);
     await client.query('INSERT INTO riwayat_layanan(id_booking,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,$3,now(),$4)',[id,booking.id_capster,status,status==='dibatalkan'?'DP yang sudah dibayar hangus sesuai kebijakan pembatalan.':null]);
     await audit(req.user.id,`status layanan booking menjadi ${status}`,'booking',id,client);
@@ -456,7 +478,7 @@ app.post('/api/internal/bookings/:id/reschedule', requireDb, adminOwner, asyncRo
         AND coalesce(ls.status_layanan,'belum dimulai') NOT IN ('dibatalkan','customer terlambat')
         AND (b.jam_mulai,b.jam_selesai) OVERLAPS ($4::time,$4::time+make_interval(mins=>$5)) LIMIT 1`,[capsterId,id,date,time,booking.duration]);
     if(conflict.rowCount) throw Object.assign(new Error('Slot tersebut baru saja terisi. Pilih jadwal kosong lainnya.'),{status:409});
-    await client.query(`UPDATE booking SET id_capster=$2,tanggal_booking=$3::date,jam_mulai=$4::time,jam_selesai=$4::time+make_interval(mins=>$5),status_booking='dikonfirmasi' WHERE id_booking=$1`,[id,capsterId,date,time,booking.duration]);
+    await client.query(`UPDATE booking SET id_capster=$2,tanggal_booking=$3::date,jam_mulai=$4::time,jam_selesai=$4::time+make_interval(mins=>$5),status_booking='dikonfirmasi',id_cabang=coalesce((SELECT id_cabang FROM capster WHERE id_capster=$2),id_cabang) WHERE id_booking=$1`,[id,capsterId,date,time,booking.duration]);
     await client.query("INSERT INTO riwayat_layanan(id_booking,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,'belum dimulai',now(),'Jadwal diubah oleh admin setelah customer terlambat.')",[id,capsterId]);
     await audit(req.user.id,'booking dijadwalkan ulang','booking',id,client); await client.query('COMMIT'); res.json({ok:true});
   } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -468,7 +490,7 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
   const client=await pool.connect(); let notification=null;
   try {
     await client.query('BEGIN');
-    const {rows}=await client.query(`SELECT b.id_booking,b.status_booking,b.nominal_dp,b.id_customer,b.id_capster,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
+    const {rows}=await client.query(`SELECT b.id_booking,b.status_booking,b.nominal_dp,b.id_customer,b.id_capster,b.id_cabang,b.kode_booking,b.total_harga,b.tanggal_booking,b.jam_mulai,c.nama_customer,c.no_whatsapp,cp.nama_capster,
       coalesce((SELECT string_agg(l.nama_layanan,', ' ORDER BY l.nama_layanan) FROM booking_layanan bl JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE bl.id_booking=b.id_booking),'') AS layanan
       FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster WHERE b.id_booking=$1 FOR UPDATE OF b`,[id]);
     const booking=rows[0]; if(!booking){await client.query('ROLLBACK');return fail(res,404,'Booking tidak ditemukan.');}
@@ -482,10 +504,10 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
     else await client.query("INSERT INTO pembayaran(id_booking,jenis_pembayaran,metode_pembayaran,nominal,status_pembayaran,waktu_bayar) VALUES($1,$2,$3,$4,'dibayar',now())",[id,before===0?'dp':'pelunasan',method,amount]);
     const paid=before+amount,isPaid=paid>=money(booking.total_harga);
     if(booking.status_booking==='menunggu_pembayaran'&&paid>=money(booking.nominal_dp)) await client.query("UPDATE booking SET status_booking='dikonfirmasi',updated_at=now() WHERE id_booking=$1",[id]);
-    const trx=await client.query(`INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_booking,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,created_at,waktu_lunas)
-      VALUES($1,'booking',$2,$3,$4,$5,$6,$7,$8,'belum dimulai',$9,now(),CASE WHEN $7::numeric >= $6::numeric THEN now() ELSE NULL END)
+    const trx=await client.query(`INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_booking,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,created_at,waktu_lunas,id_cabang)
+      VALUES($1,'booking',$2,$3,$4,$5,$6,$7,$8,'belum dimulai',$9,now(),CASE WHEN $7::numeric >= $6::numeric THEN now() ELSE NULL END,coalesce($10::bigint,cabang_bawaan()))
       ON CONFLICT(id_booking) DO UPDATE SET total_dibayar=EXCLUDED.total_dibayar,status_transaksi=EXCLUDED.status_transaksi,metode_pembayaran=EXCLUDED.metode_pembayaran,waktu_lunas=coalesce(transaksi.waktu_lunas,EXCLUDED.waktu_lunas)
-      RETURNING id_transaksi`,[`TRX-${booking.kode_booking}`,id,booking.id_customer,booking.id_capster,req.user.id,booking.total_harga,paid,isPaid?'lunas':'belum',method]);
+      RETURNING id_transaksi`,[`TRX-${booking.kode_booking}`,id,booking.id_customer,booking.id_capster,req.user.id,booking.total_harga,paid,isPaid?'lunas':'belum',method,booking.id_cabang]);
     if(isPaid) {
       const invoice=`INV-${booking.kode_booking}`;
       await client.query(`INSERT INTO invoice(id_booking,id_transaksi,nomor_invoice,tanggal_terbit,total_tagihan) VALUES($1,$2,$3,current_date,$4)
@@ -501,17 +523,18 @@ app.post('/api/internal/bookings/:id/payments', requireDb, adminOwner, asyncRout
   } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 }));
 app.get('/api/internal/transactions', requireDb, adminOwner, asyncRoute(async (req, res) => {
+  const branch = branchScope(req);
   const { rows } = await pool.query(
     `SELECT t.id_transaksi,t.kode_transaksi,t.jenis_transaksi,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.status_layanan,t.metode_pembayaran,t.uang_diterima,t.kembalian,t.waktu_lunas,t.created_at,
-            c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap AS kasir,notice.status_kirim AS status_notifikasi,
+            c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap AS kasir,notice.status_kirim AS status_notifikasi,t.id_cabang,(SELECT nama_cabang FROM cabang WHERE id_cabang=t.id_cabang) AS nama_cabang,
             CASE WHEN t.total_dibayar>0 THEN jsonb_build_array(jsonb_build_object('id',t.id_transaksi,'jenis','pelunasan','metode',t.metode_pembayaran,'nominal',t.total_dibayar,'status',CASE WHEN t.status_transaksi='lunas' THEN 'lunas' ELSE 'dibayar' END,'waktu',coalesce(t.waktu_lunas,t.created_at))) ELSE '[]'::jsonb END AS pembayaran,
             ${WALKIN_SERVICES} AS layanan
        FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
        LEFT JOIN pengguna u ON u.id_pengguna=t.id_pengguna
        LEFT JOIN LATERAL (SELECT n.status_kirim FROM notifikasi_whatsapp n WHERE n.id_transaksi=t.id_transaksi ORDER BY n.id_notifikasi DESC LIMIT 1) notice ON true
-       WHERE t.jenis_transaksi='walk-in'
+       WHERE t.jenis_transaksi='walk-in' AND ($1::bigint IS NULL OR t.id_cabang=$1::bigint)
        GROUP BY t.id_transaksi,c.nama_customer,c.no_whatsapp,cp.nama_capster,u.nama_lengkap,notice.status_kirim
-      ORDER BY t.created_at DESC LIMIT 200`);
+      ORDER BY t.created_at DESC LIMIT 200`,[branch]);
   res.json({ transactions: rows });
 }));
 const PAY_METHODS = ['Tunai', 'QRIS', 'Transfer Bank'];
@@ -557,13 +580,14 @@ app.post('/api/internal/transactions/walk-in', requireDb, adminOwner, asyncRoute
     }
     const services = await client.query('SELECT id_layanan,nama_layanan,harga,status_aktif FROM layanan WHERE id_layanan=ANY($1::bigint[])', [serviceIds]);
     if (services.rowCount !== serviceIds.length || services.rows.some((service) => !service.status_aktif)) throw Object.assign(new Error('Layanan tidak ditemukan atau tidak aktif.'), { status: 400 });
-    const capster = await client.query('SELECT c.id_capster FROM capster c JOIN pengguna u ON u.id_pengguna=c.id_pengguna WHERE c.id_capster=$1 AND c.status_aktif=true AND c.tersedia=true AND u.status_aktif=true AND u.deleted_at IS NULL', [capsterId]);
+    const capster = await client.query('SELECT c.id_capster,c.id_cabang FROM capster c JOIN pengguna u ON u.id_pengguna=c.id_pengguna WHERE c.id_capster=$1 AND c.status_aktif=true AND c.tersedia=true AND u.status_aktif=true AND u.deleted_at IS NULL', [capsterId]);
     if (!capster.rowCount) throw Object.assign(new Error('Capster tidak tersedia untuk transaksi.'), { status: 400 });
+    if (req.user.role === 'admin' && req.user.branchId && Number(capster.rows[0].id_cabang) !== req.user.branchId) throw Object.assign(new Error('Capster ini bertugas di cabang lain.'), { status: 400 });
     const total = services.rows.reduce((sum, service) => sum + money(service.harga), 0);
     const trx = await client.query(
-      `INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,uang_diterima,kembalian,created_at,rincian_layanan)
-       VALUES($7,'walk-in',$1,$2,$3,$4,0,'belum','menunggu',$5,$6,greatest($6::numeric-$4::numeric,0::numeric),now(),$8::jsonb) RETURNING id_transaksi,kode_transaksi`,
-      [customer.rows[0].id_customer,capsterId,req.user.id,total,method||null,payNow?cashReceived:0,await newWalkinCode(client),JSON.stringify(services.rows.map((service)=>({id:Number(service.id_layanan),nama:service.nama_layanan,harga:money(service.harga)})))]);
+      `INSERT INTO transaksi(kode_transaksi,jenis_transaksi,id_customer,id_capster,id_pengguna,total_tagihan,total_dibayar,status_transaksi,status_layanan,metode_pembayaran,uang_diterima,kembalian,created_at,rincian_layanan,id_cabang)
+       VALUES($7,'walk-in',$1,$2,$3,$4,0,'belum','menunggu',$5,$6,greatest($6::numeric-$4::numeric,0::numeric),now(),$8::jsonb,$9) RETURNING id_transaksi,kode_transaksi`,
+      [customer.rows[0].id_customer,capsterId,req.user.id,total,method||null,payNow?cashReceived:0,await newWalkinCode(client),JSON.stringify(services.rows.map((service)=>({id:Number(service.id_layanan),nama:service.nama_layanan,harga:money(service.harga)}))),capster.rows[0].id_cabang]);
     await client.query('INSERT INTO riwayat_layanan(id_transaksi,id_capster,status_layanan,waktu_status,catatan) VALUES($1,$2,\'menunggu layanan\',now(),$3)',
       [trx.rows[0].id_transaksi,capsterId,`Walk-in ${trx.rows[0].kode_transaksi}`]);
     await audit(req.user.id,'transaksi walk-in dibuat','transaksi',trx.rows[0].id_transaksi,client);
@@ -637,7 +661,7 @@ app.get('/api/internal/services', requireDb, allInternal, asyncRoute(async (req,
   res.json({ services: rows });
 }));
 app.get('/api/internal/capsters', requireDb, adminOwner, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query('SELECT c.id_capster,c.id_pengguna,c.nama_capster,c.spesialisasi,c.status_aktif,c.tersedia,u.status_aktif AS akun_aktif,(u.deleted_at IS NULL) AS akun_terdaftar FROM capster c JOIN pengguna u ON u.id_pengguna=c.id_pengguna ORDER BY c.nama_capster'); res.json({ capsters: rows });
+  const { rows } = await pool.query('SELECT c.id_capster,c.id_pengguna,c.nama_capster,c.spesialisasi,c.status_aktif,c.tersedia,c.id_cabang,(SELECT nama_cabang FROM cabang WHERE id_cabang=c.id_cabang) AS nama_cabang,u.status_aktif AS akun_aktif,(u.deleted_at IS NULL) AS akun_terdaftar FROM capster c JOIN pengguna u ON u.id_pengguna=c.id_pengguna WHERE ($1::bigint IS NULL OR c.id_cabang=$1::bigint) ORDER BY c.nama_capster',[branchScope(req)]); res.json({ capsters: rows });
 }));
 app.patch('/api/internal/capsters/:id/availability', requireDb, adminOwner, asyncRoute(async (req,res) => {
   const id=Number(req.params.id); const available=req.body?.tersedia;
@@ -843,7 +867,9 @@ app.post('/api/internal/bookings/:id/queue-return', requireDb, adminOwner, async
 
 // Owner: staff, expenses, DP policy, gallery, reports.
 app.get('/api/internal/staff', requireDb, ownerOnly, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query(`SELECT u.id_pengguna,u.nama_lengkap,u.email,u.role,u.status_aktif,c.id_capster,c.nama_capster,c.spesialisasi,c.foto,c.slug
+  const { rows } = await pool.query(`SELECT u.id_pengguna,u.nama_lengkap,u.email,u.role,u.status_aktif,c.id_capster,c.nama_capster,c.spesialisasi,c.foto,c.slug,
+      CASE WHEN u.role='capster' THEN c.id_cabang ELSE u.id_cabang END AS id_cabang,
+      (SELECT nama_cabang FROM cabang WHERE id_cabang=CASE WHEN u.role='capster' THEN c.id_cabang ELSE u.id_cabang END) AS nama_cabang
     FROM pengguna u LEFT JOIN capster c ON c.id_pengguna=u.id_pengguna WHERE u.role IN ('admin','capster','owner') AND u.deleted_at IS NULL ORDER BY u.role,u.nama_lengkap`);
   res.json({ staff: rows });
 }));
@@ -858,8 +884,11 @@ app.post('/api/internal/staff', requireDb, ownerOnly, asyncRoute(async (req, res
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { rows } = await client.query('INSERT INTO pengguna(nama_lengkap,email,password_hash,role,status_aktif) VALUES($1,$2,$3,$4,$5) RETURNING id_pengguna,nama_lengkap,email,role,status_aktif', [name,email,await bcrypt.hash(password,12),role,active]);
-    if (role === 'capster') await client.query('INSERT INTO capster(id_pengguna,nama_capster,spesialisasi,foto,slug,status_aktif) VALUES($1,$2,$3,$4,$5,$6)', [rows[0].id_pengguna,name,specialization,photo,slug,active]);
+    // Admin dan capster bertugas di satu cabang (bawaan: cabang aktif pertama). Owner tidak terikat cabang.
+    const branchId = role === 'owner' ? null : await staffBranch(client, req.body?.branchId);
+    if (role !== 'owner' && !branchId) { await client.query('ROLLBACK'); return fail(res,400,'Cabang tidak ditemukan atau tidak aktif.'); }
+    const { rows } = await client.query('INSERT INTO pengguna(nama_lengkap,email,password_hash,role,status_aktif,id_cabang) VALUES($1,$2,$3,$4,$5,$6) RETURNING id_pengguna,nama_lengkap,email,role,status_aktif,id_cabang', [name,email,await bcrypt.hash(password,12),role,active,role==='admin'?branchId:null]);
+    if (role === 'capster') await client.query('INSERT INTO capster(id_pengguna,nama_capster,spesialisasi,foto,slug,status_aktif,id_cabang) VALUES($1,$2,$3,$4,$5,$6,$7)', [rows[0].id_pengguna,name,specialization,photo,slug,active,branchId]);
     await audit(req.user.id,'akun staf dibuat','pengguna',rows[0].id_pengguna,client);
     await client.query('COMMIT'); res.status(201).json({ user: rows[0] });
   } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -876,11 +905,16 @@ app.patch('/api/internal/staff/:id', requireDb, ownerOnly, asyncRoute(async (req
     const found=await client.query("SELECT id_pengguna,role FROM pengguna WHERE id_pengguna=$1 AND deleted_at IS NULL AND role IN ('admin','capster') FOR UPDATE",[id]);
     if(!found.rows[0]) { await client.query('ROLLBACK'); return fail(res,404,'Akun staf tidak ditemukan.'); }
     const staffRole=found.rows[0].role;
+    // Cabang hanya diubah kalau dikirim; tidak dikirim = tetap di cabang sekarang.
+    const branchGiven=req.body?.branchId!==undefined&&req.body?.branchId!==null&&req.body?.branchId!=='';
+    const branchId=branchGiven?await staffBranch(client,req.body.branchId):null;
+    if(branchGiven&&!branchId) { await client.query('ROLLBACK'); return fail(res,400,'Cabang tidak ditemukan atau tidak aktif.'); }
+    if(branchGiven&&staffRole==='admin') await client.query('UPDATE pengguna SET id_cabang=$2 WHERE id_pengguna=$1',[id,branchId]);
     const result=password
       ? await client.query('UPDATE pengguna SET nama_lengkap=$2,email=$3,password_hash=$4,status_aktif=$5 WHERE id_pengguna=$1 RETURNING id_pengguna,nama_lengkap,email,role,status_aktif',[id,name,email,await bcrypt.hash(password,12),active])
       : await client.query('UPDATE pengguna SET nama_lengkap=$2,email=$3,status_aktif=$4 WHERE id_pengguna=$1 RETURNING id_pengguna,nama_lengkap,email,role,status_aktif',[id,name,email,active]);
     if(staffRole==='capster') {
-      await client.query('UPDATE capster SET nama_capster=$2,spesialisasi=$3,slug=$4,status_aktif=$5 WHERE id_pengguna=$1',[id,name,specialization,slug,active]);
+      await client.query('UPDATE capster SET nama_capster=$2,spesialisasi=$3,slug=$4,status_aktif=$5,id_cabang=coalesce($6::bigint,id_cabang) WHERE id_pengguna=$1',[id,name,specialization,slug,active,branchId]);
     }
     await audit(req.user.id,active?'akun staf diperbarui':'akun staf dinonaktifkan','pengguna',id,client);
     await client.query('COMMIT'); res.json({user:result.rows[0]});
@@ -917,17 +951,70 @@ app.delete('/api/internal/staff/:id', requireDb, ownerOnly, asyncRoute(async (re
     await client.query('COMMIT'); res.json({ok:true});
   } catch(error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
 }));
-app.get('/api/internal/expenses', requireDb, ownerOnly, asyncRoute(async (req, res) => {
-  const { rows } = await pool.query('SELECT id_pengeluaran,kategori,deskripsi,nominal,tanggal_pengeluaran FROM pengeluaran ORDER BY tanggal_pengeluaran DESC,id_pengeluaran DESC LIMIT 300');
-  res.json({ expenses: rows });
+// Cabang aktif untuk staf/pengeluaran. Kosong = cabang aktif pertama; id yang tidak ada atau nonaktif = null (pemanggil menolaknya).
+async function staffBranch(db, value) {
+  if (value === undefined || value === null || value === '') {
+    const first = await db.query('SELECT id_cabang FROM cabang WHERE status_aktif ORDER BY id_cabang LIMIT 1');
+    return first.rows[0] ? Number(first.rows[0].id_cabang) : null;
+  }
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  const found = await db.query('SELECT id_cabang FROM cabang WHERE id_cabang=$1 AND status_aktif', [id]);
+  return found.rows[0] ? id : null;
+}
+function branchInput(body) {
+  const name = String(body?.name || '').trim();
+  const address = String(body?.address || '').trim() || null;
+  const phone = String(body?.phone || '').trim() || null;
+  if (name.length < 2 || name.length > 120) return { error: 'Nama cabang wajib diisi (2-120 karakter).' };
+  if (address && address.length > 300) return { error: 'Alamat cabang maksimal 300 karakter.' };
+  if (phone && !/^[0-9+() -]{6,32}$/.test(phone)) return { error: 'Nomor kontak cabang tidak valid.' };
+  // Nomor WhatsApp yang menerima notifikasi admin cabang ini (kosong = hanya lonceng). Disimpan dalam format 62...
+  const whatsappRaw = String(body?.whatsapp || '').trim();
+  const whatsapp = whatsappRaw ? normalizePhone(whatsappRaw) : null;
+  if (whatsappRaw && !whatsapp) return { error: 'Nomor WhatsApp notifikasi tidak valid. Pakai nomor seluler Indonesia, contoh 081234567890.' };
+  return { name, address, phone, whatsapp };
+}
+const BRANCH_LIST_SQL = `SELECT c.id_cabang,c.nama_cabang,c.alamat,c.no_kontak,c.no_wa_notifikasi,c.status_aktif,
+  (SELECT count(*) FROM capster x WHERE x.id_cabang=c.id_cabang AND x.status_aktif)::int AS jumlah_capster,
+  (SELECT count(*) FROM pengguna u WHERE u.id_cabang=c.id_cabang AND u.role='admin' AND u.status_aktif AND u.deleted_at IS NULL)::int AS jumlah_admin
+  FROM cabang c`;
+// Admin dan owner boleh membaca daftar cabang (untuk pilihan filter); hanya owner yang boleh mengubahnya.
+app.get('/api/internal/branches', requireDb, adminOwner, asyncRoute(async (req, res) => {
+  const { rows } = await pool.query(`${BRANCH_LIST_SQL} ORDER BY c.status_aktif DESC,c.id_cabang`);
+  res.json({ branches: rows });
 }));
-app.post('/api/internal/expenses', requireDb, ownerOnly, asyncRoute(async (req, res) => {
-  const category = String(req.body?.category || '').trim(); const amount = Number(req.body?.amount); const date = String(req.body?.date || '');
-  if (!category || !Number.isFinite(amount) || amount <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail(res,400,'Kategori, nominal positif, dan tanggal valid wajib diisi.');
-  const { rows } = await pool.query('INSERT INTO pengeluaran(id_pengguna,kategori,deskripsi,nominal,tanggal_pengeluaran) VALUES($1,$2,$3,$4,$5) RETURNING *', [req.user.id,category,String(req.body?.description || '').trim() || null,amount,date]);
-  await audit(req.user.id,'pengeluaran dicatat','pengeluaran',rows[0].id_pengeluaran);
-  res.status(201).json({ expense: rows[0] });
+app.post('/api/internal/branches', requireDb, ownerOnly, asyncRoute(async (req, res) => {
+  const input = branchInput(req.body); if (input.error) return fail(res, 400, input.error);
+  const dupe = await pool.query('SELECT 1 FROM cabang WHERE lower(nama_cabang)=lower($1)', [input.name]);
+  if (dupe.rowCount) return fail(res, 409, 'Nama cabang sudah dipakai.');
+  const { rows } = await pool.query('INSERT INTO cabang(nama_cabang,alamat,no_kontak,no_wa_notifikasi) VALUES($1,$2,$3,$4) RETURNING id_cabang', [input.name, input.address, input.phone, input.whatsapp]);
+  await audit(req.user.id, 'cabang dibuat', 'cabang', rows[0].id_cabang);
+  res.status(201).json({ branch: (await pool.query(`${BRANCH_LIST_SQL} WHERE c.id_cabang=$1`, [rows[0].id_cabang])).rows[0] });
 }));
+app.patch('/api/internal/branches/:id', requireDb, ownerOnly, asyncRoute(async (req, res) => {
+  const id = Number(req.params.id); if (!Number.isSafeInteger(id) || id < 1) return fail(res, 400, 'ID cabang tidak valid.');
+  const input = branchInput(req.body); if (input.error) return fail(res, 400, input.error);
+  const active = req.body?.active; if (typeof active !== 'boolean') return fail(res, 400, 'Status aktif cabang wajib dipilih.');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const found = await client.query('SELECT id_cabang,status_aktif FROM cabang WHERE id_cabang=$1 FOR UPDATE', [id]);
+    if (!found.rows[0]) { await client.query('ROLLBACK'); return fail(res, 404, 'Cabang tidak ditemukan.'); }
+    const dupe = await client.query('SELECT 1 FROM cabang WHERE lower(nama_cabang)=lower($1) AND id_cabang<>$2', [input.name, id]);
+    if (dupe.rowCount) { await client.query('ROLLBACK'); return fail(res, 409, 'Nama cabang sudah dipakai.'); }
+    if (!active && found.rows[0].status_aktif) {
+      const others = await client.query('SELECT count(*)::int AS n FROM cabang WHERE status_aktif AND id_cabang<>$1', [id]);
+      if (others.rows[0].n < 1) { await client.query('ROLLBACK'); return fail(res, 409, 'Cabang aktif terakhir tidak dapat dinonaktifkan.'); }
+    }
+    await client.query('UPDATE cabang SET nama_cabang=$2,alamat=$3,no_kontak=$4,status_aktif=$5,no_wa_notifikasi=$6 WHERE id_cabang=$1', [id, input.name, input.address, input.phone, active, input.whatsapp]);
+    await audit(req.user.id, active ? 'cabang diperbarui' : 'cabang dinonaktifkan', 'cabang', id, client);
+    await client.query('COMMIT');
+    res.json({ branch: (await pool.query(`${BRANCH_LIST_SQL} WHERE c.id_cabang=$1`, [id])).rows[0] });
+  } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+}));
+registerExpenseRoutes({ app, pool, requireDb, ownerOnly, asyncRoute, fail, audit, branchScope, staffBranch });
+registerNotificationRoutes({ app, pool, requireDb, adminOwner, asyncRoute, fail, branchScope });
 app.get('/api/internal/dp-settings', requireDb, ownerOnly, asyncRoute(async (req, res) => {
   const { rows } = await pool.query('SELECT * FROM pengaturan_dp ORDER BY berlaku_sejak DESC LIMIT 1'); res.json({ setting: rows[0] || null });
 }));
@@ -964,6 +1051,7 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
   const range=reportBounds(granularity,String(req.query.anchor||jakartaTodayString()),String(req.query.start||''),String(req.query.end||''));
   if(!range) return fail(res,400,'Filter periode tidak valid.');
   const {start,end,bucket}=range;
+  const branch=branchScope(req);
   const incomeQuery=`
     SELECT to_char(p.waktu_bayar AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD') AS tanggal,b.kode_booking AS referensi,
            'Booking online'::text AS sumber,c.nama_customer,cp.id_capster,cp.nama_capster,p.metode_pembayaran AS metode,
@@ -972,55 +1060,55 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
            'pembayaran'::text AS jenis_sumber
       FROM pembayaran p JOIN booking b ON b.id_booking=p.id_booking LEFT JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster
      WHERE lower(p.status_pembayaran) IN ('success','verified','berhasil','dibayar','paid','lunas') AND p.waktu_bayar IS NOT NULL
-       AND (p.waktu_bayar AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
+       AND (p.waktu_bayar AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR b.id_cabang=$3::bigint)
     UNION ALL
     SELECT to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD'),b.kode_booking,'Booking online',c.nama_customer,cp.id_capster,cp.nama_capster,t.metode_pembayaran,
            t.total_dibayar,t.status_transaksi,
            coalesce(${WALKIN_SERVICES},'') ,'transaksi-booking'
       FROM transaksi t JOIN booking b ON b.id_booking=t.id_booking LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-     WHERE t.jenis_transaksi='booking' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
+     WHERE t.jenis_transaksi='booking' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint)
        AND NOT EXISTS (SELECT 1 FROM pembayaran p WHERE p.id_booking=b.id_booking AND lower(p.status_pembayaran) IN ('success','verified','berhasil','dibayar','paid','lunas'))
     UNION ALL
     SELECT to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD'),t.kode_transaksi,'Walk-in',c.nama_customer,cp.id_capster,cp.nama_capster,t.metode_pembayaran,
            t.total_dibayar,t.status_transaksi,
            coalesce(${WALKIN_SERVICES},'') ,'transaksi-walkin'
       FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-     WHERE t.jenis_transaksi='walk-in' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
+     WHERE t.jenis_transaksi='walk-in' AND t.total_dibayar>0 AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint)
      ORDER BY 1,2`;
   const [incomeResult,expenseResult,transactionResult,bookingResult,servedResult,serviceResult,outstandingResult]=await Promise.all([
-    pool.query(incomeQuery,[start,end]),
-    pool.query(`SELECT to_char(tanggal_pengeluaran,'YYYY-MM-DD') AS tanggal,kategori,deskripsi,nominal,id_pengeluaran FROM pengeluaran WHERE tanggal_pengeluaran BETWEEN $1::date AND $2::date ORDER BY tanggal_pengeluaran,id_pengeluaran`,[start,end]),
+    pool.query(incomeQuery,[start,end,branch]),
+    pool.query(`SELECT to_char(tanggal_pengeluaran,'YYYY-MM-DD') AS tanggal,kategori,deskripsi,nominal,id_pengeluaran FROM pengeluaran WHERE tanggal_pengeluaran BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR id_cabang=$3::bigint) ORDER BY tanggal_pengeluaran,id_pengeluaran`,[start,end,branch]),
     pool.query(`SELECT t.id_transaksi,t.kode_transaksi,t.jenis_transaksi,t.id_customer,t.id_capster,t.total_tagihan,t.total_dibayar,t.status_transaksi,t.status_layanan,t.metode_pembayaran,
                        to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD') AS tanggal,c.nama_customer,cp.nama_capster,
                        coalesce(${WALKIN_SERVICES},'') AS layanan
                   FROM transaksi t LEFT JOIN customer c ON c.id_customer=t.id_customer LEFT JOIN capster cp ON cp.id_capster=t.id_capster
-                 WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date ORDER BY t.created_at,t.id_transaksi`,[start,end]),
+                 WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint) ORDER BY t.created_at,t.id_transaksi`,[start,end,branch]),
     pool.query(`SELECT b.id_booking,b.kode_booking,b.id_customer,b.total_harga,b.nominal_dp,b.status_booking,b.tanggal_booking::text AS tanggal,
                        c.nama_customer,cp.id_capster,cp.nama_capster,
                        coalesce(last_service.status_layanan,'belum dimulai') AS status_layanan,
                        coalesce((SELECT string_agg(l.nama_layanan,', ' ORDER BY l.nama_layanan) FROM booking_layanan bl JOIN layanan l ON l.id_layanan=bl.id_layanan WHERE bl.id_booking=b.id_booking),'') AS layanan
                   FROM booking b JOIN customer c ON c.id_customer=b.id_customer LEFT JOIN capster cp ON cp.id_capster=b.id_capster
                   LEFT JOIN LATERAL (SELECT rl.status_layanan FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking ORDER BY rl.waktu_status DESC LIMIT 1) last_service ON true
-                 WHERE b.tanggal_booking BETWEEN $1::date AND $2::date ORDER BY b.tanggal_booking,b.jam_mulai`,[start,end]),
+                 WHERE b.tanggal_booking BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR b.id_cabang=$3::bigint) ORDER BY b.tanggal_booking,b.jam_mulai`,[start,end,branch]),
     pool.query(`WITH completed_booking AS (
                   SELECT b.id_capster,b.id_customer,to_char(last_service.waktu_status AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD') AS tanggal
                     FROM booking b JOIN LATERAL (SELECT rl.status_layanan,rl.waktu_status FROM riwayat_layanan rl WHERE rl.id_booking=b.id_booking ORDER BY rl.waktu_status DESC LIMIT 1) last_service ON last_service.status_layanan='layanan selesai'
-                   WHERE (last_service.waktu_status AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
+                   WHERE (last_service.waktu_status AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR b.id_cabang=$3::bigint)
                 ), completed_walkin AS (
                   SELECT t.id_capster,t.id_customer,to_char(t.created_at AT TIME ZONE 'Asia/Jakarta','YYYY-MM-DD') AS tanggal FROM transaksi t
-                   WHERE t.jenis_transaksi='walk-in' AND t.status_layanan='selesai' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
+                   WHERE t.jenis_transaksi='walk-in' AND t.status_layanan='selesai' AND (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint)
                 ) SELECT x.id_capster,c.nama_capster,x.tanggal,count(*)::int AS pelanggan FROM (SELECT * FROM completed_booking UNION ALL SELECT * FROM completed_walkin) x
-                    JOIN capster c ON c.id_capster=x.id_capster GROUP BY x.id_capster,c.nama_capster,x.tanggal ORDER BY x.tanggal,c.nama_capster`,[start,end]),
+                    JOIN capster c ON c.id_capster=x.id_capster GROUP BY x.id_capster,c.nama_capster,x.tanggal ORDER BY x.tanggal,c.nama_capster`,[start,end,branch]),
     pool.query(`SELECT e->>'nama' AS nama_layanan,count(*)::int AS jumlah,sum((e->>'harga')::numeric)::numeric AS pendapatan
                   FROM transaksi t CROSS JOIN LATERAL jsonb_array_elements(t.rincian_layanan) e
-                 WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date
-                 GROUP BY e->>'nama' ORDER BY pendapatan DESC,e->>'nama'`,[start,end]),
+                 WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint)
+                 GROUP BY e->>'nama' ORDER BY pendapatan DESC,e->>'nama'`,[start,end,branch]),
     pool.query(`SELECT
-       coalesce((SELECT sum(greatest(t.total_tagihan-t.total_dibayar,0)) FROM transaksi t WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date),0)
+       coalesce((SELECT sum(greatest(t.total_tagihan-t.total_dibayar,0)) FROM transaksi t WHERE (t.created_at AT TIME ZONE 'Asia/Jakarta')::date BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR t.id_cabang=$3::bigint)),0)
        + coalesce((SELECT sum(greatest(b.total_harga-coalesce(p.terbayar,0),0)) FROM booking b
              LEFT JOIN (SELECT id_booking,sum(nominal) AS terbayar FROM pembayaran WHERE lower(status_pembayaran) IN ('success','verified','berhasil','dibayar','paid','lunas') GROUP BY id_booking) p ON p.id_booking=b.id_booking
-            WHERE b.tanggal_booking BETWEEN $1::date AND $2::date AND b.status_booking NOT IN ('dibatalkan','tidak_hadir')
-              AND NOT EXISTS (SELECT 1 FROM transaksi t WHERE t.id_booking=b.id_booking)),0) AS outstanding`,[start,end]),
+            WHERE b.tanggal_booking BETWEEN $1::date AND $2::date AND b.status_booking NOT IN ('dibatalkan','tidak_hadir') AND ($3::bigint IS NULL OR b.id_cabang=$3::bigint)
+              AND NOT EXISTS (SELECT 1 FROM transaksi t WHERE t.id_booking=b.id_booking)),0) AS outstanding`,[start,end,branch]),
   ]);
   const incomeRows=incomeResult.rows.map(row=>({...row,nominal:money(row.nominal)}));
   const expenseRows=expenseResult.rows.map(row=>({...row,nominal:money(row.nominal)}));
@@ -1042,9 +1130,9 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
   for(const row of servedRows){const key=String(row.id_capster);const item=capsterMap.get(key)||{id_capster:row.id_capster,nama_capster:row.nama_capster,pelanggan:0,pendapatan:0,estimasi_pendapatan:0};item.pelanggan+=row.pelanggan;item.estimasi_pendapatan+=100000+10000*row.pelanggan;capsterMap.set(key,item);}
   for(const row of incomeRows)if(row.nama_capster){const item=capsterMap.get(String(row.id_capster))||{nama_capster:row.nama_capster,pelanggan:0,pendapatan:0,estimasi_pendapatan:0};item.pendapatan+=row.nominal;capsterMap.set(String(row.id_capster||row.nama_capster),item);}
   const previousDays=Math.max(1,Math.round((isoDate(end)-isoDate(start))/86400000)+1);const previousEnd=new Date(isoDate(start));previousEnd.setUTCDate(previousEnd.getUTCDate()-1);const previousStart=new Date(previousEnd);previousStart.setUTCDate(previousStart.getUTCDate()-previousDays+1);
-  const previousBounds=[dateString(previousStart),dateString(previousEnd)];
+  const previousBounds=[dateString(previousStart),dateString(previousEnd),branch];
   const [previousIncome,previousExpenses]=await Promise.all([
-    pool.query(incomeQuery,previousBounds),pool.query('SELECT coalesce(sum(nominal),0) AS total FROM pengeluaran WHERE tanggal_pengeluaran BETWEEN $1::date AND $2::date',previousBounds),
+    pool.query(incomeQuery,previousBounds),pool.query('SELECT coalesce(sum(nominal),0) AS total FROM pengeluaran WHERE tanggal_pengeluaran BETWEEN $1::date AND $2::date AND ($3::bigint IS NULL OR id_cabang=$3::bigint)',previousBounds),
   ]);
   const previousRevenue=previousIncome.rows.reduce((sum,row)=>sum+money(row.nominal),0);const previousExpenseTotal=money(previousExpenses.rows[0].total);
   const activityBuckets=new Map();
@@ -1055,7 +1143,7 @@ app.get('/api/internal/reports', requireDb, ownerOnly, asyncRoute(async (req, re
   for(const row of bookings)ensureBucket(row.tanggal).booking++;
   for(let day=bucketStart(start,bucket);day<=end;day=addBucket(day,bucket))ensureBucket(day);
   const timeline=[...activityBuckets.values()].sort((a,b)=>a.bucket_start.localeCompare(b.bucket_start)).map(row=>({...row,selisih:row.pendapatan-row.pengeluaran}));
-  res.json({report:{filters:{granularity,anchor:String(req.query.anchor||jakartaTodayString()),start,end,bucket,comparisonStart:previousBounds[0],comparisonEnd:previousBounds[1]},business:{nama_usaha:'Pit Stop Barbershop'},
+  res.json({report:{filters:{granularity,anchor:String(req.query.anchor||jakartaTodayString()),start,end,bucket,comparisonStart:previousBounds[0],comparisonEnd:previousBounds[1],branchId:branch},business:{nama_usaha:'Pit Stop Barbershop'},
     summary:{pendapatan:revenue,pengeluaran:expenses,selisih_operasional:revenue-expenses,jumlah_transaksi:transactions.length,jumlah_booking:bookings.length,booking_selesai:completedBookings,booking_dibatalkan:canceledBookings,booking_tidak_hadir:noShowBookings,pelanggan_unik:customerIds.size,rata_rata_tagihan:transactions.length?totalBilled/transactions.length:0,tagihan_belum_lunas:money(outstandingResult.rows[0].outstanding)},
     comparison:{pendapatan:previousRevenue,pengeluaran:previousExpenseTotal,selisih_operasional:previousRevenue-previousExpenseTotal},timeline,
     sumber_pendapatan:[...incomeBySource].map(([sumber,nominal])=>({sumber,nominal})),metode_pembayaran:[...paymentBreakdown].map(([metode_pembayaran,nominal])=>({metode_pembayaran,nominal})),

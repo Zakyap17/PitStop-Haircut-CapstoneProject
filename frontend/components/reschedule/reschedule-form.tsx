@@ -31,13 +31,15 @@ function EmptyState({ title, text, href, cta }: { title: string; text: string; h
 /** Form ubah jadwal: layanan dan data pelanggan tetap, hanya tanggal, jam, dan kapster yang bisa diganti. */
 export function RescheduleForm() {
   const router = useRouter()
-  const { booking } = useCatalog()
+  const { booking, branches = [] } = useCatalog()
+  const showBranch = branches.length > 1
   const maxReschedules = booking.maxReschedules
   // undefined = belum dibaca dari storage; null = tidak ada reservasi aktif.
   const [reservation, setReservation] = useState<Reservation | null | undefined>(undefined)
   useEffect(() => setReservation(loadReservation()), [])
 
-  const schedule = useScheduleSelection(reservation?.serviceId ?? null)
+  // Jadwal diubah di cabang yang sama dengan booking: hanya kapster cabang itu yang tampil.
+  const schedule = useScheduleSelection(reservation?.serviceId ?? null, reservation?.branchId ?? null)
   const { isoDate, time, barberId } = schedule
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -117,7 +119,7 @@ export function RescheduleForm() {
       <div className="rounded-xl border border-border bg-background p-4 text-sm">
         <p className="text-xs tracking-[1.6px] text-muted-foreground uppercase">Jadwal sekarang · {reservation.code}</p>
         <p className="mt-1.5 font-semibold">
-          {formatLongDate(fromIsoDate(reservation.date))} · {reservation.time} · Kapster {reservation.barberName}
+          {formatLongDate(fromIsoDate(reservation.date))} · {reservation.time} · Kapster {reservation.barberName}{showBranch && reservation.branchName ? ` · Cabang ${reservation.branchName}` : ''}
         </p>
         <p className="mt-1 text-muted-foreground">
           {reservation.serviceName} atas nama {reservation.customerName}. Sisa kesempatan ubah jadwal: {maxReschedules - changeCount} kali.

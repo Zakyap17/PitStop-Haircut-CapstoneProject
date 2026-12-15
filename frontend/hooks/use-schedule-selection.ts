@@ -19,8 +19,10 @@ type AvailabilityState = { status: 'idle' | 'loading' | 'ready' | 'error'; data:
  * Pilihan tanggal, jam, dan kapster berdasarkan ketersediaan nyata dari server untuk layanan yang dipilih.
  * Dipakai form reservasi baru dan form ubah jadwal. `serviceId` null = belum tahu layanannya (belum ada data).
  */
-export function useScheduleSelection(serviceId: string | null) {
-  const { barbers, booking } = useCatalog()
+export function useScheduleSelection(serviceId: string | null, branchId: number | null = null) {
+  const { barbers: allBarbers, booking } = useCatalog()
+  // Toko beberapa cabang: hanya kapster di cabang yang dipilih. Tanpa cabang (toko satu cabang) semua kapster tampil.
+  const barbers = branchId ? allBarbers.filter((barber) => barber.branchId === branchId) : allBarbers
 
   // Hari dihitung setelah mount supaya tidak mismatch antara server dan browser (zona waktu berbeda).
   const [days, setDays] = useState<Date[]>([])
@@ -41,7 +43,7 @@ export function useScheduleSelection(serviceId: string | null) {
     let cancelled = false
     setAvailability((current) => ({ status: 'loading', data: current.data, error: null }))
     api
-      .getAvailability(isoDate, serviceId)
+      .getAvailability(isoDate, serviceId, branchId)
       .then((data) => !cancelled && setAvailability({ status: 'ready', data, error: null }))
       .catch((error: unknown) => {
         if (cancelled) return
@@ -50,7 +52,7 @@ export function useScheduleSelection(serviceId: string | null) {
     return () => {
       cancelled = true
     }
-  }, [isoDate, serviceId, reloadTick])
+  }, [isoDate, serviceId, branchId, reloadTick])
 
   const ready = availability.status === 'ready' ? availability.data : null
   const slotFor = (slotTime: string) => ready?.slots.find((slot) => slot.time === slotTime)

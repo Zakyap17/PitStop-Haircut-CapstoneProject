@@ -8,6 +8,7 @@ import { DpPanel } from '@/components/e-ticket/dp-panel'
 import { StatusChip } from '@/components/e-ticket/status-chip'
 import { TicketCard } from '@/components/e-ticket/ticket-card'
 import { WhatsappStatus } from '@/components/e-ticket/whatsapp-status'
+import { useCatalog } from '@/components/providers/catalog-provider'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { api, ApiError } from '@/lib/api'
 import { isAwaitingDp, isReservationActive, isReservationCancelled, isReservationPast } from '@/lib/booking-rules'
@@ -30,6 +31,8 @@ function PageHeader({ chip, title, text }: { chip: React.ReactNode; title: strin
 }
 
 export function ETicketView() {
+  const { branches = [] } = useCatalog()
+  const showBranch = branches.length > 1
   // undefined = belum dibaca dari storage; null = tidak ada booking tersimpan.
   const [reservation, setReservation] = useState<Reservation | null | undefined>(undefined)
   // Pelanggan baru kembali dari halaman bayar Midtrans (alamat memuat ?order_id=...): status dicek langsung ke Midtrans.
@@ -118,7 +121,7 @@ export function ETicketView() {
           title="Booking dibatalkan"
           text="Slotmu sudah dilepas dan kode ini tidak berlaku lagi. Mau datang lain waktu? Buat booking baru kapan saja."
         />
-        <TicketCard reservation={reservation} cancelled />
+        <TicketCard reservation={reservation} cancelled showBranch={showBranch} />
         <div className="flex flex-col items-center gap-4">
           <Link href="/#reservasi" className={buttonVariants({ size: 'pill' })}>
             Buat Booking Baru
@@ -158,7 +161,7 @@ export function ETicketView() {
       )}
 
       {awaitingDp && <DpPanel reservation={reservation} onUpdated={applyUpdate} returning={returning} />}
-      <TicketCard reservation={reservation} awaitingDp={awaitingDp} />
+      <TicketCard reservation={reservation} awaitingDp={awaitingDp} showBranch={showBranch} />
       <WhatsappStatus whatsapp={reservation.whatsapp} />
 
       <div className="flex w-full max-w-[880px] flex-col gap-3 sm:flex-row sm:justify-center">

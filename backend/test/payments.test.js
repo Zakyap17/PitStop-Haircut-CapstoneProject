@@ -194,6 +194,9 @@ describe('pembayaran DP online', () => {
     const trx = (await api.db.query(`SELECT total_dibayar::float8 AS paid, status_transaksi AS status, metode_pembayaran AS method FROM transaksi WHERE kode_transaksi = $1`, [`TRX-${code}`])).rows[0]
     assert.deepEqual(trx, { paid: after.dp.nominal, status: 'belum', method: 'QRIS' })
 
+    const adminKinds = (await api.db.query(`SELECT n.jenis FROM notifikasi_admin n JOIN booking b ON b.id_booking = n.id_booking WHERE b.kode_booking = $1 ORDER BY n.id_notifikasi_admin`, [code])).rows.map((r) => r.jenis)
+    assert.deepEqual(adminKinds, ['booking_baru', 'dp_dibayar'], 'admin diberi tahu saat DP dibayar online')
+
     await api.tick(provider)
     const proof = provider.sent.filter((m) => m.to === normalizePhone(phone) && /BO-\d+/.test(m.message))
     assert.ok(proof.length >= 1, 'bukti booking terkirim lewat worker setelah dikonfirmasi')

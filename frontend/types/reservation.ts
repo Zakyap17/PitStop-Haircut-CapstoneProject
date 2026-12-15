@@ -15,6 +15,9 @@ export type Reservation = {
   time: string
   barberId: string
   barberName: string
+  /** Cabang tempat booking ini dilayani. Booking lama atau backend lama tanpa cabang: kosong. */
+  branchId?: number | null
+  branchName?: string | null
   customerName: string
   /** Nomor WhatsApp pemesan (format 62...). Dipakai sebagai kunci untuk cek, ubah, dan batal. */
   customerPhone: string

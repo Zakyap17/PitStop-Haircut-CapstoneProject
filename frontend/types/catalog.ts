@@ -18,10 +18,20 @@ export type BookingRules = {
   otpRequired?: boolean
 }
 
+/** Satu cabang toko yang bisa dipilih customer saat booking. */
+export type Branch = {
+  id: number
+  name: string
+  address: string | null
+  phone: string | null
+}
+
 /** Semua data yang dipakai halaman customer, diambil dari backend lewat GET /api/catalog. */
 export type Catalog = {
   services: Service[]
   barbers: Barber[]
+  /** Cabang aktif. Satu cabang saja = pilihan cabang tidak ditampilkan. Backend lama tanpa cabang tidak mengirim field ini. */
+  branches?: Branch[]
   haircuts: Haircut[]
   testimonials: Testimonial[]
   booking: BookingRules

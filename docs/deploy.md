@@ -38,6 +38,11 @@ Prasyarat: Docker Engine + Compose v2 (Linux) atau Docker Desktop (Windows/Mac),
    - `PUBLIC_WEB_URL` (tautan di pesan WhatsApp) dan `TRYON_*` bila fitur try-on dipakai.
    - Gaji harian otomatis (`PAYROLL_AUTO`, `PAYROLL_HOUR`): bawaan menyala. Container **internal** mencatat pengeluaran kategori "Gaji Karyawan" tiap hari sejak pukul 22.00 WIB
      (capster Rp100.000 + Rp10.000 per kepala selesai, tanpa pelanggan Rp0; admin Rp100.000 per hari yang ada aktivitas). Tidak perlu migrasi. Isi `PAYROLL_AUTO=false` untuk mematikan.
+   - Analisa wajah AI: isi `TRYON_PROVIDER` (`gemini`, `openai`, atau `openrouter`, sesuai asal kuncinya) dan `TRYON_API_KEY` di **`backend/.env`** (bukan `.env` di root). Tambahkan
+     `TRYON_GENERATE_IMAGE=false` untuk mode analisa saja (tanpa model gambar berbayar). Container harus **dibuat ulang**, bukan di-restart: `docker compose up -d --force-recreate api`.
+     Cek: `curl https://<alamat-web>/api/try-on/status` harus menjawab `"enabled":true`.
+   - Notifikasi admin (lonceng di web internal) tidak butuh pengaturan. Untuk **WhatsApp ke admin**, owner mengisi "WhatsApp notifikasi admin" di menu **Cabang** (per cabang). Kosong berarti
+     hanya lonceng. Pesannya lewat penyedia WhatsApp yang sama dengan pesan ke pelanggan, jadi `WHATSAPP_PROVIDER=fonnte` dan `FONNTE_TOKEN` harus terisi.
    - **`TRUST_PROXY` (WAJIB diisi, ini soal keamanan).** Kosong berarti semua pengunjung dihitung sebagai satu klien: satu orang yang melewati batas percobaan
      mengunci **semua orang**, termasuk login staf (8 percobaan salah dari siapa pun mengunci semua login selama 15 menit) dan OTP. Diuji di Docker.
      Isi `TRUST_PROXY=2` kalau memakai Cloudflare Tunnel (hop: tunnel lalu web), atau `TRUST_PROXY=1` kalau web diakses langsung tanpa tunnel di Linux.
@@ -90,7 +95,7 @@ Log berputar otomatis (10 MB x 5 berkas per service). Semua service `restart: un
 git pull
 docker compose up -d --build        # tambahkan --profile public kalau memakai tunnel
 ```
-Compose hanya membuat ulang service yang berubah. Kalau ada migrasi baru, jalankan **sebelum** langkah di atas (bagian berikut).
+Compose hanya membuat ulang service yang berubah. Kalau ada migrasi baru, ikuti urutan di bagian berikut (bangun image dulu, migrasi, baru jalankan), bukan langsung `up`.
 
 Mengubah `SITE_URL` atau nama service `api` berarti membangun ulang `web` (`docker compose up -d --build web`), karena nilainya terkunci saat build.
 
@@ -111,6 +116,15 @@ docker compose run --rm api node scripts/apply-sql.js db/migrations/007_transaks
 docker compose run --rm api node scripts/apply-sql.js db/migrations/008_drop_unused_tables.sql          # menghapus transaksi_layanan dan profil_usaha
 ```
 Urutan: pasang 007, deploy kode terbaru (`git pull` lalu `docker compose up -d --build`), baru pasang 008. Kode lama masih membaca kedua tabel itu, jadi 008 sebelum deploy membuat jadwal capster dan laporan error 500.
+
+**Migrasi 009 sampai 011 (cabang, edit pengeluaran dengan riwayat, notifikasi admin).** Ketiganya milik web customer dan hanya menambah (aman untuk data lama; semua data lama menjadi "Cabang Utama"). Karena `run` memakai image yang ada, bangun image baru dulu agar berkas migrasinya ikut:
+```
+git pull
+docker compose build
+docker compose run --rm api npm run migrate       # memasang 009, 010, 011
+docker compose up -d                              # tambahkan --profile public kalau memakai tunnel
+```
+Backend menolak start selama ada migrasi belum terpasang, jadi urutannya penting. Setelah itu: `exceljs` ikut terpasang lewat build (untuk template/impor/ekspor Excel pengeluaran), dan migrasi internal 008 tetap dipasang **setelah** kode baru aktif (lihat di atas).
 
 Akun owner pertama (sekali saja, isi `BOOTSTRAP_OWNER_*` di `backend/.env`, lalu hapus lagi):
 ```
@@ -146,6 +160,8 @@ Migrasi tidak ikut mundur. Karena itu migrasi dibuat hanya menambah (kolom/tabel
 | Web terbuka tapi reservasi gagal | `api` tidak sehat: `docker compose logs api` (cek `DATABASE_URL`) |
 | Semua pengunjung terkena batas percobaan bersamaan | `TRUST_PROXY` belum sesuai jumlah lompatan |
 | Perubahan `.env` web tidak berpengaruh | `SITE_URL` terkunci saat build: `docker compose up -d --build web` |
+| Tombol "Analisa wajah dengan AI" nonaktif ("belum diaktifkan") | `TRYON_API_KEY` belum terbaca container: cek `backend/.env`, lalu `docker compose up -d --force-recreate api` dan `curl .../api/try-on/status` |
+| Lonceng notifikasi selalu kosong, atau WhatsApp admin tidak sampai | Migrasi 011 belum dipasang (`npm run migrate`), atau nomor "WhatsApp notifikasi admin" di menu Cabang masih kosong |
 | OTP tidak sampai | `WHATSAPP_PROVIDER=fonnte`, `FONNTE_TOKEN`, dan perangkat Fonnte terhubung |
 
 ## Catatan keamanan

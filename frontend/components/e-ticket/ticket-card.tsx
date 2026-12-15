@@ -11,6 +11,8 @@ type TicketCardProps = {
   cancelled?: boolean
   /** DP belum dibayar: QR diredam karena belum berlaku. */
   awaitingDp?: boolean
+  /** Tampilkan nama cabang (toko beberapa cabang), supaya pelanggan tahu ke mana harus datang. */
+  showBranch?: boolean
 }
 
 const label = 'text-[11px] font-medium tracking-[0.18em] text-ink-muted uppercase'
@@ -29,7 +31,7 @@ const notch = 'absolute z-20 size-6 rounded-full bg-background'
  * Dipisah garis sobekan dari "stub" biru solid di kanan yang memuat kode dan QR untuk kasir. Pita garis finish di tepi atas adalah ciri Pit Stop.
  * Semua permukaan solid, tanpa transparansi atau blur.
  */
-export function TicketCard({ reservation, cancelled = false, awaitingDp = false }: TicketCardProps) {
+export function TicketCard({ reservation, cancelled = false, awaitingDp = false, showBranch = false }: TicketCardProps) {
   const date = fromIsoDate(reservation.date)
   const weekday = date.toLocaleDateString('id-ID', { weekday: 'long' })
   const fullDate = date.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -87,6 +89,7 @@ export function TicketCard({ reservation, cancelled = false, awaitingDp = false 
             <div>
               <dt className={label}>Kapster</dt>
               <dd className="mt-1.5 text-[15px] leading-snug font-semibold">{reservation.barberName}</dd>
+              {showBranch && reservation.branchName && <dd className="text-sm text-ink-muted">Cabang {reservation.branchName}</dd>}
             </div>
             <div>
               <dt className={label}>Atas nama</dt>

@@ -1,4 +1,5 @@
 const { expireUnpaidBookings, processOutbox, scanConfirmedBookings, scanSettledBookings, scheduleReminders } = require('./outbox')
+const { pruneAdminNotices } = require('./admin')
 
 /**
  * Pekerja latar belakang. Tiap beberapa detik, berurutan:
@@ -24,6 +25,7 @@ function startNotificationWorker({ db, provider, clock = () => new Date(), webUr
       const invoices = await scanSettledBookings(context)
       const reminders = await scheduleReminders(context)
       if (confirmed + invoices + reminders > 0) log(`[whatsapp] dijadwalkan: bukti booking ${confirmed}, invoice ${invoices}, pengingat ${reminders}`)
+      await pruneAdminNotices({ db, clock })
       const { sent, failed } = await processOutbox({ db, provider, clock })
       if (sent + failed > 0) log(`[whatsapp] terkirim ${sent}, gagal ${failed}`)
     } catch (error) {

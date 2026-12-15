@@ -1,6 +1,7 @@
 const express = require('express')
 const { capsterAvailable, capsterExperience, capsterKey, capsterOffDays, capsterRole, galleryKey, serviceKey } = require('../db/keys')
 const { loadSettings } = require('../services/settings')
+const { loadBranches } = require('../services/availability')
 
 /** Gaya rambut di galeri (dipakai katalog dan analisa try-on AI). */
 async function loadHaircuts(db) {
@@ -35,7 +36,7 @@ function photoUrl(slug, foto) {
 }
 
 async function loadCatalog(db, { otpRequired = false } = {}) {
-  const [settings, services, barbers, haircuts, testimonials, slots] = await Promise.all([
+  const [settings, services, barbers, haircuts, testimonials, slots, branches] = await Promise.all([
     loadSettings(db),
     db.query(
       `SELECT ${serviceKey('l')} AS slug, l.nama_layanan, l.deskripsi, round(l.harga)::int AS harga, l.durasi_menit FROM layanan l
@@ -43,12 +44,14 @@ async function loadCatalog(db, { otpRequired = false } = {}) {
     ),
     db.query(
       `SELECT ${capsterKey('c')} AS slug, c.nama_capster, ${capsterRole('c')} AS jabatan, c.spesialisasi,
-              ${capsterExperience('c')} AS pengalaman_tahun, ${capsterOffDays('c')} AS hari_libur, c.foto, ${capsterAvailable('c')} AS tersedia
+              ${capsterExperience('c')} AS pengalaman_tahun, ${capsterOffDays('c')} AS hari_libur, c.foto, ${capsterAvailable('c')} AS tersedia,
+              c.id_cabang::int AS id_cabang
          FROM capster c WHERE c.status_aktif ORDER BY c.id_capster`,
     ),
     loadHaircuts(db),
     db.query('SELECT quote, name, role, image_path FROM testimonials WHERE is_active ORDER BY sort_order, id'),
     db.query('SELECT time FROM booking_slots WHERE is_active ORDER BY time'),
+    loadBranches(db),
   ])
 
   return {
@@ -63,7 +66,10 @@ async function loadCatalog(db, { otpRequired = false } = {}) {
       // Saklar dari admin: false = tetap tampil tetapi tidak bisa dipilih (cuti, sakit).
       available: row.tersedia,
       offDays: row.hari_libur,
+      // Cabang tempat kapster bertugas (id di daftar branches).
+      branchId: row.id_cabang,
     })),
+    branches,
     haircuts,
     testimonials: testimonials.rows.map((row) => ({ quote: row.quote, name: row.name, role: row.role, image: row.image_path })),
     booking: {

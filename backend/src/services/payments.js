@@ -1,6 +1,7 @@
 const { HttpError, badRequest, conflict } = require('../lib/errors')
 const { findOwnedBooking, lookupBooking } = require('./bookings')
 const { loadSettings } = require('./settings')
+const { notifyAdmins } = require('../notifications/admin')
 
 /**
  * Pembayaran DP online lewat Midtrans (Snap). Tiga jalur menuju hasil yang sama:
@@ -153,6 +154,7 @@ async function applyTransactionStatus({ db, clock }, status) {
         [`TRX-${code}`, booking.id, booking.id_customer, booking.id_capster, booking.total_harga, dp.nominal, labels.cashier],
       )
     }
+    await notifyAdmins(tx, { kind: 'dp_dibayar', bookingId: booking.id, now: clock().toISOString() })
     return { result: 'paid', code }
   })
 }

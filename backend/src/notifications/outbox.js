@@ -1,4 +1,5 @@
 const { buildMessage } = require('./templates')
+const { notifyAdmins } = require('./admin')
 const { loadSettings } = require('../services/settings')
 const { SELECT_BOOKING, nowText, toDto } = require('../services/booking-queries')
 
@@ -156,6 +157,7 @@ async function expireInTx(tx, { settings, clock, webUrl, capsterId = null, date 
   await tx.query(`UPDATE pembayaran SET status_pembayaran = 'kedaluwarsa' WHERE id_booking = ANY($1::bigint[]) AND jenis_pembayaran = 'dp' AND status_pembayaran = 'menunggu'`, [ids])
   for (const booking of await loadBookings(tx, ids, settings)) {
     await enqueueMessage(tx, { bookingId: booking.id, kind: 'pembatalan', phone: booking.phone, reservation: booking.dto, settings, webUrl, now })
+    await notifyAdmins(tx, { kind: 'booking_dibatalkan', bookingId: booking.id, reservation: booking.dto, extra: { reason: 'DP tidak dibayar tepat waktu' }, settings, now })
   }
   return ids.length
 }
